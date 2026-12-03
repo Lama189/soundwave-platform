@@ -12,15 +12,17 @@ import (
 	"time"
 
 	userpb "github.com/Lama189/soundwave-platform/gen/go/user/v1"
+	"github.com/Lama189/soundwave-platform/pkg/logger"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	"github.com/Lama189/soundwave-platform/user-service/internal/config"
 	deliveryGrpc "github.com/Lama189/soundwave-platform/user-service/internal/delivery/grpc/v1"
 	"github.com/Lama189/soundwave-platform/user-service/internal/infrastructure/hasher"
 	"github.com/Lama189/soundwave-platform/user-service/internal/infrastructure/jwt"
-	applogger "github.com/Lama189/soundwave-platform/user-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/user-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/user-service/internal/repository/redis"
 	"github.com/Lama189/soundwave-platform/user-service/internal/service/user"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 )
 
@@ -28,20 +30,30 @@ func main() {
 	ctx := context.Background()
 	cfg := config.MustLoad()
 
-	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "user-service")
-	slog.SetDefault(logger)
+	log := logger.New(cfg.Log.Level, cfg.Log.Format, "user-service")
+	slog.SetDefault(log)
+
+	shutdownTracer, err := tracing.Init(ctx, tracing.Config{
+		Enabled:     cfg.Tracing.Enabled,
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: "user-service",
+		SampleRate:  cfg.Tracing.SampleRate,
+	})
+	if err != nil {
+		log.Warn("failed to init tracer", slog.Any("error", err))
+	}
 
 	pgPool, err := postgres.NewPool(ctx, postgres.Config{
 		DSN: cfg.Postgres.URL,
 	})
 	if err != nil {
-		logger.Error("failed to init postgres", slog.Any("error", err))
+		log.Error("failed to init postgres", slog.Any("error", err))
 		os.Exit(1)
 	}
 	defer pgPool.Close()
 
 	if err := postgres.RunMigrations(ctx, pgPool); err != nil {
-		logger.Error("failed to apply migrations", slog.Any("error", err))
+		log.Error("failed to apply migrations", slog.Any("error", err))
 		os.Exit(1)
 	}
 
@@ -52,12 +64,12 @@ func main() {
 		DB:       cfg.Redis.DB,
 	})
 	if err != nil {
-		logger.Error("failed to init redis", slog.Any("error", err))
+		log.Error("failed to init redis", slog.Any("error", err))
 		os.Exit(1)
 	}
 	defer redisClient.Close()
 
-	logger.Info("database and cache connections established")
+	log.Info("database and cache connections established")
 
 	pwdHasher := hasher.NewBcryptHahser(0)
 	jwtManager := jwt.NewJWTManager(cfg.JWT.SecretKey, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL)
@@ -70,18 +82,19 @@ func main() {
 		userCache,
 		pwdHasher,
 		jwtManager,
-		logger.With("component", "user_service"),
+		log.With("component", "user_service"),
 	)
 
 	grpcServer := grpc.NewServer(
-		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(logger.With("component", "grpc"))),
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
+		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(log.With("component", "grpc"))),
 	)
 	userGrpcHandler := deliveryGrpc.NewUserGRPCServer(userService)
 	userpb.RegisterUserServiceServer(grpcServer, userGrpcHandler)
 
 	lis, err := net.Listen("tcp", cfg.GRPC.Port)
 	if err != nil {
-		logger.Error("failed to listen gRPC", slog.String("port", cfg.GRPC.Port), slog.Any("error", err))
+		log.Error("failed to listen gRPC", slog.String("port", cfg.GRPC.Port), slog.Any("error", err))
 		os.Exit(1)
 	}
 
@@ -93,13 +106,13 @@ func main() {
 
 		w.Header().Set("Content-Type", "application/json")
 		if err := pgPool.Ping(checkCtx); err != nil {
-			logger.WarnContext(r.Context(), "healthz check failed: postgres", slog.Any("error", err))
+			log.WarnContext(r.Context(), "healthz check failed: postgres", slog.Any("error", err))
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"postgres"}`))
 			return
 		}
 		if err := redisClient.Ping(checkCtx).Err(); err != nil {
-			logger.WarnContext(r.Context(), "healthz check failed: redis", slog.Any("error", err))
+			log.WarnContext(r.Context(), "healthz check failed: redis", slog.Any("error", err))
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"redis"}`))
 			return
@@ -116,17 +129,17 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("starting gRPC server", slog.String("port", cfg.GRPC.Port))
+		log.Info("starting gRPC server", slog.String("port", cfg.GRPC.Port))
 		if err := grpcServer.Serve(lis); err != nil {
-			logger.Error("gRPC server error", slog.Any("error", err))
+			log.Error("gRPC server error", slog.Any("error", err))
 			os.Exit(1)
 		}
 	}()
 
 	go func() {
-		logger.Info("starting HTTP observability server", slog.String("port", cfg.HTTP.Port))
+		log.Info("starting HTTP observability server", slog.String("port", cfg.HTTP.Port))
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("HTTP server error", slog.Any("error", err))
+			log.Error("HTTP server error", slog.Any("error", err))
 			os.Exit(1)
 		}
 	}()
@@ -135,14 +148,19 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	logger.Info("shutting down servers")
+	log.Info("shutting down servers")
 	grpcServer.GracefulStop()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		logger.Error("failed to shutdown HTTP server gracefully", slog.Any("error", err))
+		log.Error("failed to shutdown HTTP server gracefully", slog.Any("error", err))
+	}
+	if shutdownTracer != nil {
+		if err := shutdownTracer(shutdownCtx); err != nil {
+			log.Error("failed to shutdown tracer", slog.Any("error", err))
+		}
 	}
 
-	logger.Info("server exited properly")
+	log.Info("server exited properly")
 }
