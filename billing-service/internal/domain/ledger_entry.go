@@ -143,8 +143,11 @@ func (e *LedgerEntry) Validate() error {
 		return fmt.Errorf("%w: invalid reference type: %s", ErrInvalidInput, e.ReferenceType)
 	}
 
-	if err := e.Amount.Validate(); err != nil {
-		return fmt.Errorf("invalid amount: %w", err)
+	if !e.Amount.Currency.IsValid() {
+		return fmt.Errorf("%w: invalid amount currency: %s", ErrInvalidInput, e.Amount.Currency)
+	}
+	if e.Amount.Amount == 0 {
+		return fmt.Errorf("%w: ledger entry amount cannot be zero", ErrInvalidInput)
 	}
 	if err := e.BalanceAfter.Validate(); err != nil {
 		return fmt.Errorf("invalid balance after: %w", err)
@@ -153,8 +156,11 @@ func (e *LedgerEntry) Validate() error {
 		return fmt.Errorf("%w: amount (%s), balance after (%s)", ErrCurrencyMismatch, e.Amount.Currency, e.BalanceAfter.Currency)
 	}
 
-	if e.OperationType.IsDebit() && e.Amount.IsPositive() {
+	if e.OperationType.IsDebit() && e.Amount.Amount >= 0 {
 		return fmt.Errorf("%w: debit operation %s must have negative amount", ErrInvalidInput, e.OperationType)
+	}
+	if e.OperationType.IsCredit() && e.Amount.Amount <= 0 {
+		return fmt.Errorf("%w: credit operation %s must have positive amount", ErrInvalidInput, e.OperationType)
 	}
 
 	switch e.OperationType {

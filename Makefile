@@ -1,4 +1,4 @@
-.PHONY: help check fmt vet test proto-lint proto-gen py-lint docker-up docker-down
+.PHONY: help check fmt vet test proto-lint proto-gen py-lint py-test e2e load-test docker-up docker-down
 
 GO_SERVICES := api-gateway user-service catalog-service order-service payment-service billing-service pkg
 
@@ -29,7 +29,17 @@ py-lint: ## Run Ruff linter on audio-worker
 	@echo "==> Running Ruff on audio-worker..."
 	@cd audio-worker && uvx ruff check .
 
-check: fmt proto-lint vet test py-lint ## Run all pre-push checks (fmt, lint, vet, test)
+py-test: ## Run Python unit tests on audio-worker
+	@echo "==> Running Python unit tests on audio-worker..."
+	@cd audio-worker && uv run --offline python -m unittest discover -s tests -v
+
+e2e: ## Run full E2E smoke test against running Docker Compose stack
+	@./scripts/e2e_test.sh
+
+load-test: ## Run k6 load test against api-gateway inside Docker network
+	@docker run --rm -i --network soundwave-platform_backend-network grafana/k6 run -e BASE_URL=http://api-gateway:8080 - < loadtests/k6/load.js
+
+check: fmt proto-lint vet test py-lint py-test ## Run all pre-push checks (fmt, lint, vet, test)
 	@echo "==> [OK] All pre-push checks passed successfully!"
 
 docker-up: ## Start local platform containers via Docker Compose
