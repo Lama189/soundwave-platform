@@ -89,6 +89,7 @@ export function setup() {
   const albumRes = http.post(
     `${BASE_URL}/api/v1/albums`,
     JSON.stringify({
+      artist_id: artistID,
       title: 'Load Test Album',
       description: 'k6 benchmark',
       cover_key: 'covers/k6.jpg',

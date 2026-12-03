@@ -43,7 +43,7 @@ services:
       - backend-network 
 
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     command: server /data --console-address ":9001"
     ports:
       - "9000:9000"
@@ -125,6 +125,8 @@ services:
     environment:
       - DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${ORDER_DB_NAME:-order_db}?sslmode=disable
       - GRPC_PORT=:50054
+      - CATALOG_SERVICE_URL=catalog-service:50052
+      - CATALOG_SERVICE_TIMEOUT=5s
       - RABBITMQ_URL=amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672
       - OUTBOX_RELAY_POLL_INTERVAL=1s
       - OUTBOX_RELAY_BATCH_SIZE=50

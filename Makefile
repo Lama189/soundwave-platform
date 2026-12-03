@@ -36,8 +36,11 @@ py-test: ## Run Python unit tests on audio-worker
 e2e: ## Run full E2E smoke test against running Docker Compose stack
 	@./scripts/e2e_test.sh
 
+PEAK_READ_RPS ?= 1000
+PEAK_ORDER_RPS ?= 200
+
 load-test: ## Run k6 load test against api-gateway inside Docker network
-	@docker run --rm -i --network soundwave-platform_backend-network grafana/k6 run -e BASE_URL=http://api-gateway:8080 - < loadtests/k6/load.js
+	@docker run --rm -i --network soundwave-platform_backend-network grafana/k6 run -e BASE_URL=http://api-gateway:8080 -e PEAK_READ_RPS=$(PEAK_READ_RPS) -e PEAK_ORDER_RPS=$(PEAK_ORDER_RPS) - < loadtests/k6/load.js
 
 check: fmt proto-lint vet test py-lint py-test ## Run all pre-push checks (fmt, lint, vet, test)
 	@echo "==> [OK] All pre-push checks passed successfully!"

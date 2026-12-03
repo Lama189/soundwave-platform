@@ -89,7 +89,7 @@ ACCESS_TOKEN=$(echo "$relogin_resp" | json_get "['access_token']")
 album_resp=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/albums" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
-  -d "{\"title\":\"E2E Album\",\"description\":\"Test\",\"cover_key\":\"covers/e2e.jpg\",\"price\":500,\"currency\":\"USD\"}")
+  -d "{\"artist_id\":\"$ARTIST_ID\",\"title\":\"E2E Album\",\"description\":\"Test\",\"cover_key\":\"covers/e2e.jpg\",\"price\":500,\"currency\":\"USD\"}")
 album_code=$(echo "$album_resp" | tail -n1)
 album_body=$(echo "$album_resp" | sed '$d')
 assert_status "201" "$album_code" "POST /api/v1/albums"
