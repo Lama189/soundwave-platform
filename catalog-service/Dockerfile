@@ -26,6 +26,6 @@ COPY --from=builder /app/bin/catalog-service .
 
 USER appuser
 
-EXPOSE 50052
+EXPOSE 50052 9090
 
 CMD ["./catalog-service"]

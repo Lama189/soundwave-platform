@@ -3,8 +3,11 @@ package history
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/catalog-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/track"
 	"github.com/google/uuid"
 )
@@ -12,31 +15,63 @@ import (
 type Service struct {
 	history ListeningHistoryRepository
 	tracks  TrackRepository
+	logger  *slog.Logger
 }
 
-func NewService(history ListeningHistoryRepository, tracks TrackRepository) *Service {
+func NewService(history ListeningHistoryRepository, tracks TrackRepository, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		history: history,
 		tracks:  tracks,
+		logger:  logger,
 	}
 }
 
-func (s *Service) RecordPlayback(ctx context.Context, userID, trackID uuid.UUID, completed bool) error {
+func (s *Service) RecordPlayback(ctx context.Context, userID, trackID uuid.UUID, completed bool) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("history", "record_playback", start, err)
+	}()
+
 	record, err := domain.NewListeningHistory(userID, trackID, completed)
 	if err != nil {
+		s.logger.WarnContext(ctx, "invalid listening history input",
+			slog.String("user_id", userID.String()),
+			slog.String("track_id", trackID.String()),
+			slog.Any("error", err),
+		)
 		return fmt.Errorf("create listening history: %w", err)
 	}
 
 	if err := s.history.Record(ctx, record); err != nil {
+		s.logger.ErrorContext(ctx, "failed to record listening history",
+			slog.String("user_id", userID.String()),
+			slog.String("track_id", trackID.String()),
+			slog.Any("error", err),
+		)
 		return fmt.Errorf("record history: %w", err)
 	}
+
+	s.logger.DebugContext(ctx, "playback recorded",
+		slog.String("user_id", userID.String()),
+		slog.String("track_id", trackID.String()),
+		slog.Bool("completed", completed),
+	)
 
 	return nil
 }
 
-func (s *Service) GetHistory(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*HistoryItemDTO, error) {
+func (s *Service) GetHistory(ctx context.Context, userID uuid.UUID, limit, offset int) (_ []*HistoryItemDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("history", "get_history", start, err)
+	}()
+
 	historyRecords, err := s.history.GetByUserID(ctx, userID, limit, offset)
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to get listening history", slog.String("user_id", userID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("get history for user %s: %w", userID, err)
 	}
 
@@ -51,6 +86,7 @@ func (s *Service) GetHistory(ctx context.Context, userID uuid.UUID, limit, offse
 
 	tracks, err := s.tracks.GetByIDs(ctx, trackIDs)
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to get tracks for history", slog.String("user_id", userID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("get tracks for history: %w", err)
 	}
 
@@ -81,9 +117,15 @@ func (s *Service) GetHistory(ctx context.Context, userID uuid.UUID, limit, offse
 	return items, nil
 }
 
-func (s *Service) GetRecentlyPlayed(ctx context.Context, userID uuid.UUID, limit int) ([]*track.TrackOutputDTO, error) {
+func (s *Service) GetRecentlyPlayed(ctx context.Context, userID uuid.UUID, limit int) (_ []*track.TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("history", "get_recently_played", start, err)
+	}()
+
 	trackIDs, err := s.history.GetRecentlyPlayedTrackIDs(ctx, userID, limit)
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to get recently played track ids", slog.String("user_id", userID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("get recently played track ids: %w", err)
 	}
 
@@ -93,6 +135,7 @@ func (s *Service) GetRecentlyPlayed(ctx context.Context, userID uuid.UUID, limit
 
 	tracks, err := s.tracks.GetByIDs(ctx, trackIDs)
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to get tracks by ids", slog.String("user_id", userID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("get tracks by ids: %w", err)
 	}
 

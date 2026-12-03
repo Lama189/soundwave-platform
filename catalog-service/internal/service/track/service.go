@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/catalog-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/uow"
 	"github.com/google/uuid"
 )
@@ -23,6 +25,7 @@ type Service struct {
 	storage         Storage
 	access          AccessChecker
 	streamURLExpiry time.Duration
+	logger          *slog.Logger
 }
 
 func NewTrackService(
@@ -34,9 +37,13 @@ func NewTrackService(
 	storage Storage,
 	access AccessChecker,
 	defaultStreamURLExpiry time.Duration,
+	logger *slog.Logger,
 ) *Service {
 	if defaultStreamURLExpiry <= 0 {
 		defaultStreamURLExpiry = 15 * time.Minute
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	return &Service{
@@ -48,10 +55,15 @@ func NewTrackService(
 		storage:         storage,
 		access:          access,
 		streamURLExpiry: defaultStreamURLExpiry,
+		logger:          logger,
 	}
 }
 
-func (s *Service) LikeTrack(ctx context.Context, userID, trackID uuid.UUID) error {
+func (s *Service) LikeTrack(ctx context.Context, userID, trackID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "like", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -89,7 +101,11 @@ func (s *Service) LikeTrack(ctx context.Context, userID, trackID uuid.UUID) erro
 	return nil
 }
 
-func (s *Service) UnlikeTrack(ctx context.Context, userID, trackID uuid.UUID) error {
+func (s *Service) UnlikeTrack(ctx context.Context, userID, trackID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "unlike", start, err)
+	}()
 	if err := s.likes.Remove(ctx, userID, trackID); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return domain.ErrTrackNotLiked
@@ -100,7 +116,11 @@ func (s *Service) UnlikeTrack(ctx context.Context, userID, trackID uuid.UUID) er
 	return nil
 }
 
-func (s *Service) GetLikedTracks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*TrackOutputDTO, error) {
+func (s *Service) GetLikedTracks(ctx context.Context, userID uuid.UUID, limit, offset int) (_ []*TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_liked", start, err)
+	}()
 	trackIDs, err := s.likes.GetLikedTrackIDs(ctx, userID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("get liked track ids for user %s: %w", userID, err)
@@ -130,7 +150,11 @@ func (s *Service) GetLikedTracks(ctx context.Context, userID uuid.UUID, limit, o
 	return toOutputDTOList(orderedTracks), nil
 }
 
-func (s *Service) IsLiked(ctx context.Context, userID, trackID uuid.UUID) (bool, error) {
+func (s *Service) IsLiked(ctx context.Context, userID, trackID uuid.UUID) (_ bool, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "is_liked", start, err)
+	}()
 	isLiked, err := s.likes.IsLiked(ctx, userID, trackID)
 	if err != nil {
 		return false, fmt.Errorf("check track is liked: %w", err)
@@ -139,7 +163,11 @@ func (s *Service) IsLiked(ctx context.Context, userID, trackID uuid.UUID) (bool,
 	return isLiked, nil
 }
 
-func (s *Service) UploadTrack(ctx context.Context, currentUserID uuid.UUID, dto UploadTrackDTO) (*UploadTrackOutputDTO, error) {
+func (s *Service) UploadTrack(ctx context.Context, currentUserID uuid.UUID, dto UploadTrackDTO) (_ *UploadTrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "upload", start, err)
+	}()
 	artist, err := s.artists.GetByUserID(ctx, currentUserID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -192,8 +220,14 @@ func (s *Service) UploadTrack(ctx context.Context, currentUserID uuid.UUID, dto 
 
 	uploadURL, err := s.storage.GenerateUploadURL(ctx, rawKey)
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to generate upload url", slog.String("track_id", newTrack.ID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("generate upload url for track %s: %w", newTrack.ID, err)
 	}
+
+	s.logger.InfoContext(ctx, "track upload initiated",
+		slog.String("track_id", newTrack.ID.String()),
+		slog.String("artist_id", artist.ID.String()),
+	)
 
 	return &UploadTrackOutputDTO{
 		Track:     *toOutputDTO(newTrack),
@@ -201,7 +235,11 @@ func (s *Service) UploadTrack(ctx context.Context, currentUserID uuid.UUID, dto 
 	}, nil
 }
 
-func (s *Service) ConfirmUpload(ctx context.Context, currentUserID, trackID uuid.UUID) (*TrackOutputDTO, error) {
+func (s *Service) ConfirmUpload(ctx context.Context, currentUserID, trackID uuid.UUID) (_ *TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "confirm_upload", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -270,13 +308,20 @@ func (s *Service) ConfirmUpload(ctx context.Context, currentUserID, trackID uuid
 
 		return nil
 	}); err != nil {
+		s.logger.ErrorContext(ctx, "failed to confirm upload", slog.String("track_id", t.ID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("confirm upload transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "track upload confirmed", slog.String("track_id", t.ID.String()))
 
 	return toOutputDTO(t), nil
 }
 
-func (s *Service) CompleteProcessing(ctx context.Context, trackID uuid.UUID, dto CompleteProcessingDTO) (*TrackOutputDTO, error) {
+func (s *Service) CompleteProcessing(ctx context.Context, trackID uuid.UUID, dto CompleteProcessingDTO) (_ *TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "complete_processing", start, err)
+	}()
 	track, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -335,13 +380,20 @@ func (s *Service) CompleteProcessing(ctx context.Context, trackID uuid.UUID, dto
 
 		return nil
 	}); err != nil {
+		s.logger.ErrorContext(ctx, "failed to complete track processing", slog.String("track_id", track.ID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("complete processing transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "track processing completed", slog.String("track_id", track.ID.String()))
 
 	return toOutputDTO(track), nil
 }
 
-func (s *Service) FailProcessing(ctx context.Context, trackID uuid.UUID) error {
+func (s *Service) FailProcessing(ctx context.Context, trackID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "fail_processing", start, err)
+	}()
 	track, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -362,13 +414,20 @@ func (s *Service) FailProcessing(ctx context.Context, trackID uuid.UUID) error {
 		track.PreviewKey,
 		track.Duration,
 	); err != nil {
+		s.logger.ErrorContext(ctx, "failed to mark track as failed", slog.String("track_id", trackID.String()), slog.Any("error", err))
 		return fmt.Errorf("update track %s status to failed: %w", trackID, err)
 	}
+
+	s.logger.WarnContext(ctx, "track processing failed", slog.String("track_id", trackID.String()))
 
 	return nil
 }
 
-func (s *Service) MarkProcessing(ctx context.Context, trackID uuid.UUID) error {
+func (s *Service) MarkProcessing(ctx context.Context, trackID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "mark_processing", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		return fmt.Errorf("get track by id %s: %w", trackID, err)
@@ -435,7 +494,11 @@ func (s *Service) MarkProcessing(ctx context.Context, trackID uuid.UUID) error {
 	return nil
 }
 
-func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (*TrackOutputDTO, error) {
+func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (_ *TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_by_id", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -447,7 +510,11 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (*TrackOutputDTO, e
 	return toOutputDTO(t), nil
 }
 
-func (s *Service) GetByIDs(ctx context.Context, ids []uuid.UUID) ([]*TrackOutputDTO, error) {
+func (s *Service) GetByIDs(ctx context.Context, ids []uuid.UUID) (_ []*TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_by_ids", start, err)
+	}()
 	if len(ids) == 0 {
 		return []*TrackOutputDTO{}, nil
 	}
@@ -460,7 +527,11 @@ func (s *Service) GetByIDs(ctx context.Context, ids []uuid.UUID) ([]*TrackOutput
 	return toOutputDTOList(tracks), nil
 }
 
-func (s *Service) GetByArtistID(ctx context.Context, artistID uuid.UUID, limit, offset int) ([]*TrackOutputDTO, error) {
+func (s *Service) GetByArtistID(ctx context.Context, artistID uuid.UUID, limit, offset int) (_ []*TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_by_artist_id", start, err)
+	}()
 	if _, err := s.artists.GetByID(ctx, artistID); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, domain.ErrArtistNotFound
@@ -476,7 +547,11 @@ func (s *Service) GetByArtistID(ctx context.Context, artistID uuid.UUID, limit, 
 	return toOutputDTOList(tracks), nil
 }
 
-func (s *Service) Update(ctx context.Context, currentUserID, trackID uuid.UUID, dto UpdateTrackDTO) (*TrackOutputDTO, error) {
+func (s *Service) Update(ctx context.Context, currentUserID, trackID uuid.UUID, dto UpdateTrackDTO) (_ *TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "update", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -522,7 +597,11 @@ func (s *Service) Update(ctx context.Context, currentUserID, trackID uuid.UUID, 
 	return toOutputDTO(t), nil
 }
 
-func (s *Service) Delete(ctx context.Context, currentUserID, trackID uuid.UUID) error {
+func (s *Service) Delete(ctx context.Context, currentUserID, trackID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "delete", start, err)
+	}()
 	t, err := s.tracks.GetByID(ctx, trackID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -550,7 +629,11 @@ func (s *Service) Delete(ctx context.Context, currentUserID, trackID uuid.UUID) 
 	return nil
 }
 
-func (s *Service) GetByAlbumID(ctx context.Context, albumID uuid.UUID) ([]*TrackOutputDTO, error) {
+func (s *Service) GetByAlbumID(ctx context.Context, albumID uuid.UUID) (_ []*TrackOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_by_album_id", start, err)
+	}()
 	if _, err := s.albums.GetByID(ctx, albumID); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, domain.ErrAlbumNotFound
@@ -566,7 +649,11 @@ func (s *Service) GetByAlbumID(ctx context.Context, albumID uuid.UUID) ([]*Track
 	return toOutputDTOList(tracks), nil
 }
 
-func (s *Service) GetTrackStream(ctx context.Context, dto GetTrackStreamDTO) (*TrackStreamOutputDTO, error) {
+func (s *Service) GetTrackStream(ctx context.Context, dto GetTrackStreamDTO) (_ *TrackStreamOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("track", "get_stream", start, err)
+	}()
 	if err := dto.Validate(); err != nil {
 		return nil, err
 	}

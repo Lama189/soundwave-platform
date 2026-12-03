@@ -210,6 +210,7 @@ func TestGetTrackStream(t *testing.T) {
 				storage,
 				accessChecker,
 				tt.expiryConfig,
+				nil,
 			)
 
 			dto := track.GetTrackStreamDTO{
@@ -248,7 +249,7 @@ func TestGetTrackStream(t *testing.T) {
 }
 
 func TestGetTrackStream_DTOValidation(t *testing.T) {
-	svc := track.NewTrackService(nil, nil, nil, nil, nil, nil, nil, 0)
+	svc := track.NewTrackService(nil, nil, nil, nil, nil, nil, nil, 0, nil)
 
 	// nil track ID
 	_, err := svc.GetTrackStream(context.Background(), track.GetTrackStreamDTO{

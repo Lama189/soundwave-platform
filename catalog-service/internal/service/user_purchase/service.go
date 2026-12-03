@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/catalog-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/uow"
 	"github.com/Lama189/soundwave-platform/pkg/itemtype"
 	"github.com/google/uuid"
@@ -22,6 +24,9 @@ type Service struct {
 }
 
 func NewService(uow UnitOfWorkManager, purchases UserPurchaseRepository, tracks TrackRepository, albums AlbumRepository, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		uow:       uow,
 		purchases: purchases,
@@ -31,18 +36,25 @@ func NewService(uow UnitOfWorkManager, purchases UserPurchaseRepository, tracks 
 	}
 }
 
-func (s *Service) ProcessGrantEntitlements(ctx context.Context, input GrantEntitlementsInput) error {
+func (s *Service) ProcessGrantEntitlements(ctx context.Context, input GrantEntitlementsInput) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("user_purchase", "grant_entitlements", start, err)
+	}()
+
 	if err := input.Validate(); err != nil {
+		s.logger.WarnContext(ctx, "invalid grant entitlements input", slog.Any("error", err))
 		return err
 	}
 
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		alreadyProcessed, err := work.ProcessedCommands().HasBeenProcessed(ctx, input.CommandID)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "failed to check inbox", slog.String("command_id", input.CommandID.String()), slog.Any("error", err))
 			return fmt.Errorf("check inbox: %w", err)
 		}
 		if alreadyProcessed {
-			s.logger.Info("command already processed, skipping",
+			s.logger.InfoContext(ctx, "command already processed, skipping",
 				slog.String("command_id", input.CommandID.String()))
 			return nil
 		}
@@ -122,21 +134,35 @@ func (s *Service) ProcessGrantEntitlements(ctx context.Context, input GrantEntit
 			return fmt.Errorf("mark command in inbox: %w", err)
 		}
 
+		s.logger.InfoContext(ctx, "entitlements granted",
+			slog.String("order_id", input.OrderID.String()),
+			slog.String("buyer_user_id", input.BuyerUserID.String()),
+			slog.Int("purchases_count", len(purchasesToCreate)),
+		)
+
 		return nil
 	})
 }
 
-func (s *Service) RevokePurchases(ctx context.Context, input RevokePurchasesInput) error {
+func (s *Service) RevokePurchases(ctx context.Context, input RevokePurchasesInput) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("user_purchase", "revoke_purchases", start, err)
+	}()
+
 	if err := input.Validate(); err != nil {
+		s.logger.WarnContext(ctx, "invalid revoke purchases input", slog.Any("error", err))
 		return err
 	}
 
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		alreadyProcessed, err := work.ProcessedCommands().HasBeenProcessed(ctx, input.CommandID)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "failed to check inbox for revoke", slog.String("command_id", input.CommandID.String()), slog.Any("error", err))
 			return fmt.Errorf("check inbox: %w", err)
 		}
 		if alreadyProcessed {
+			s.logger.InfoContext(ctx, "revoke command already processed, skipping", slog.String("command_id", input.CommandID.String()))
 			return nil
 		}
 
@@ -173,11 +199,19 @@ func (s *Service) RevokePurchases(ctx context.Context, input RevokePurchasesInpu
 			return fmt.Errorf("mark revoke command in inbox: %w", err)
 		}
 
+		s.logger.InfoContext(ctx, "purchases revoked",
+			slog.String("order_id", input.OrderID.String()),
+		)
+
 		return nil
 	})
 }
 
-func (s *Service) HasTrackAccess(ctx context.Context, userID *uuid.UUID, trackID uuid.UUID) (bool, error) {
+func (s *Service) HasTrackAccess(ctx context.Context, userID *uuid.UUID, trackID uuid.UUID) (_ bool, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("user_purchase", "has_track_access", start, err)
+	}()
 	if trackID == uuid.Nil {
 		return false, fmt.Errorf("%w: track id is required", domain.ErrInvalidInput)
 	}
@@ -202,7 +236,11 @@ func (s *Service) HasTrackAccess(ctx context.Context, userID *uuid.UUID, trackID
 	return s.purchases.HasPurchasedTrack(ctx, *userID, trackID)
 }
 
-func (s *Service) ListUserPurchases(ctx context.Context, input ListUserPurchasesInput) (*ListUserPurchasesOutput, error) {
+func (s *Service) ListUserPurchases(ctx context.Context, input ListUserPurchasesInput) (_ *ListUserPurchasesOutput, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveCatalogOperation("user_purchase", "list", start, err)
+	}()
 	if input.UserID == uuid.Nil {
 		return nil, fmt.Errorf("%w: user id is required", domain.ErrInvalidInput)
 	}

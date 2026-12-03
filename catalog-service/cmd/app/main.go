@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
-	"log"
+	"errors"
 	"log/slog"
 	"net"
+	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/config"
 	deliveryAmqp "github.com/Lama189/soundwave-platform/catalog-service/internal/delivery/amqp"
 	deliveryGrpc "github.com/Lama189/soundwave-platform/catalog-service/internal/delivery/grpc"
+	applogger "github.com/Lama189/soundwave-platform/catalog-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/infrastructure/storage"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/album"
@@ -20,6 +24,7 @@ import (
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/user_purchase"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/worker"
 	catalogpb "github.com/Lama189/soundwave-platform/gen/go/catalog/v1"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"google.golang.org/grpc"
 )
@@ -29,30 +34,35 @@ func main() {
 	defer stop()
 
 	cfg := config.MustLoad()
-	logger := slog.Default()
+	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "catalog-service")
+	slog.SetDefault(logger)
 
 	pgPool, err := postgres.NewPool(ctx, postgres.Config{
 		DSN: cfg.Postgres.URL,
 	})
 	if err != nil {
-		log.Fatalf("failed to init postgres: %v", err)
+		logger.Error("failed to init postgres", slog.Any("error", err))
+		os.Exit(1)
 	}
 	defer pgPool.Close()
 
 	if err := postgres.RunMigrations(ctx, pgPool); err != nil {
-		log.Fatalf("failed to apply migrations: %v", err)
+		logger.Error("failed to apply migrations", slog.Any("error", err))
+		os.Exit(1)
 	}
 
-	log.Println("Database connection established and migrations applied successfully")
+	logger.Info("database connection established and migrations applied")
 
 	minioStorage, err := storage.NewMinioStorage(ctx, cfg.Storage)
 	if err != nil {
-		log.Fatalf("failed to init minio storage: %v", err)
+		logger.Error("failed to init minio storage", slog.Any("error", err))
+		os.Exit(1)
 	}
 
 	amqpConn, err := amqp.Dial(cfg.RabbitMQ.URL)
 	if err != nil {
-		log.Fatalf("failed to connect to rabbitmq: %v", err)
+		logger.Error("failed to connect to rabbitmq", slog.Any("error", err))
+		os.Exit(1)
 	}
 	defer amqpConn.Close()
 
@@ -65,33 +75,49 @@ func main() {
 	outboxRepo := postgres.NewOutboxRepository(pgPool)
 	uowManager := postgres.NewUnitOfWorkManager(pgPool)
 
-	artistService := artist.NewService(artistRepo)
-	albumService := album.NewService(albumRepo, artistRepo)
-	userPurchaseService := user_purchase.NewService(uowManager, userPurchaseRepo, trackRepo, albumRepo, logger)
-	trackService := track.NewTrackService(uowManager, trackRepo, trackLikeRepo, artistRepo, albumRepo, minioStorage, userPurchaseService, cfg.TrackStreaming.StreamURLExpiry)
-	playlistService := playlist.NewService(playlistRepo, trackRepo, userPurchaseService)
+	artistService := artist.NewService(artistRepo, logger.With("component", "artist_service"))
+	albumService := album.NewService(albumRepo, artistRepo, logger.With("component", "album_service"))
+	userPurchaseService := user_purchase.NewService(uowManager, userPurchaseRepo, trackRepo, albumRepo, logger.With("component", "user_purchase_service"))
+	trackService := track.NewTrackService(
+		uowManager,
+		trackRepo,
+		trackLikeRepo,
+		artistRepo,
+		albumRepo,
+		minioStorage,
+		userPurchaseService,
+		cfg.TrackStreaming.StreamURLExpiry,
+		logger.With("component", "track_service"),
+	)
+	playlistService := playlist.NewService(playlistRepo, trackRepo, userPurchaseService, logger.With("component", "playlist_service"))
 
-	rawAudioConsumer := deliveryAmqp.NewRawAudioConsumer(amqpConn, trackService, logger)
+	rawAudioConsumer := deliveryAmqp.NewRawAudioConsumer(amqpConn, trackService, logger.With("component", "raw_audio_consumer"))
 	if err := rawAudioConsumer.Start(ctx); err != nil {
-		log.Fatalf("failed to start raw audio consumer: %v", err)
+		logger.Error("failed to start raw audio consumer", slog.Any("error", err))
+		os.Exit(1)
 	}
 
-	trackProcessedConsumer := deliveryAmqp.NewTrackProcessedConsumer(amqpConn, trackService, logger)
+	trackProcessedConsumer := deliveryAmqp.NewTrackProcessedConsumer(amqpConn, trackService, logger.With("component", "track_processed_consumer"))
 	if err := trackProcessedConsumer.Start(ctx); err != nil {
-		log.Fatalf("failed to start track processed consumer: %v", err)
+		logger.Error("failed to start track processed consumer", slog.Any("error", err))
+		os.Exit(1)
 	}
 
-	orderPaidConsumer := deliveryAmqp.NewOrderPaidConsumer(amqpConn, userPurchaseService, logger)
+	orderPaidConsumer := deliveryAmqp.NewOrderPaidConsumer(amqpConn, userPurchaseService, logger.With("component", "order_paid_consumer"))
 	if err := orderPaidConsumer.Start(ctx); err != nil {
-		log.Fatalf("failed to start order paid consumer: %v", err)
+		logger.Error("failed to start order paid consumer", slog.Any("error", err))
+		os.Exit(1)
 	}
 
-	outboxRelay := worker.NewOutboxRelay(amqpConn, outboxRepo, logger, cfg.Relay)
+	outboxRelay := worker.NewOutboxRelay(amqpConn, outboxRepo, logger.With("component", "outbox_relay"), cfg.Relay)
 	if err := outboxRelay.Start(ctx); err != nil {
-		log.Fatalf("failed to start outbox relay: %v", err)
+		logger.Error("failed to start outbox relay", slog.Any("error", err))
+		os.Exit(1)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(logger.With("component", "grpc"))),
+	)
 	artistGrpcHandler := deliveryGrpc.NewArtistGRPCServer(artistService)
 	trackGrpcHandler := deliveryGrpc.NewTrackGRPCServer(trackService)
 	albumGRPCHandler := deliveryGrpc.NewAlbumGRPCServer(albumService)
@@ -104,19 +130,66 @@ func main() {
 
 	lis, err := net.Listen("tcp", cfg.GRPC.Port)
 	if err != nil {
-		log.Fatalf("failed to listen on %s: %v", cfg.GRPC.Port, err)
+		logger.Error("failed to listen gRPC", slog.String("port", cfg.GRPC.Port), slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := pgPool.Ping(checkCtx); err != nil {
+			logger.WarnContext(r.Context(), "healthz check failed: postgres", slog.Any("error", err))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"postgres"}`))
+			return
+		}
+		if amqpConn.IsClosed() {
+			logger.WarnContext(r.Context(), "healthz check failed: rabbitmq connection closed")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"rabbitmq"}`))
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTP.Port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	go func() {
-		log.Printf("Starting catalog-service gRPC server on %s", cfg.GRPC.Port)
+		logger.Info("starting gRPC server", slog.String("port", cfg.GRPC.Port))
 		if err := grpcServer.Serve(lis); err != nil {
-			log.Fatalf("gRPC server error: %v", err)
+			logger.Error("gRPC server error", slog.Any("error", err))
+			os.Exit(1)
+		}
+	}()
+
+	go func() {
+		logger.Info("starting HTTP observability server", slog.String("port", cfg.HTTP.Port))
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("HTTP server error", slog.Any("error", err))
+			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
 
-	log.Println("Shutting down catalog-service gRPC server...")
+	logger.Info("shutting down servers")
 	grpcServer.GracefulStop()
-	log.Println("Server exited properly")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("failed to shutdown HTTP server gracefully", slog.Any("error", err))
+	}
+
+	logger.Info("server exited properly")
 }

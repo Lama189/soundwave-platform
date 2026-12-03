@@ -119,7 +119,7 @@ func TestAddTrack_AccessCheck(t *testing.T) {
 				},
 			}
 
-			svc := playlist.NewService(playlistRepo, trackRepo, accessChecker)
+			svc := playlist.NewService(playlistRepo, trackRepo, accessChecker, nil)
 
 			err := svc.AddTrack(context.Background(), userID, playlistID, trackID, 0)
 			if (err != nil) != (tt.wantErr != nil) {
