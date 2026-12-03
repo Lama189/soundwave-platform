@@ -15,7 +15,6 @@ import (
 	"github.com/Lama189/soundwave-platform/billing-service/internal/config"
 	deliveryAmqp "github.com/Lama189/soundwave-platform/billing-service/internal/delivery/amqp"
 	fxInfra "github.com/Lama189/soundwave-platform/billing-service/internal/infrastructure/fx"
-	applogger "github.com/Lama189/soundwave-platform/billing-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/repository/postgres"
 	redisRepo "github.com/Lama189/soundwave-platform/billing-service/internal/repository/redis"
 	fxService "github.com/Lama189/soundwave-platform/billing-service/internal/service/fx"
@@ -23,6 +22,8 @@ import (
 	"github.com/Lama189/soundwave-platform/billing-service/internal/service/settlement"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/service/wallet"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/worker"
+	pkglogger "github.com/Lama189/soundwave-platform/pkg/logger"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"google.golang.org/grpc"
@@ -37,8 +38,18 @@ func main() {
 
 	cfg := config.MustLoad()
 
-	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "billing-service")
+	logger := pkglogger.New(cfg.Log.Level, cfg.Log.Format, "billing-service")
 	slog.SetDefault(logger)
+
+	shutdownTracer, err := tracing.Init(ctx, tracing.Config{
+		Enabled:     cfg.Tracing.Enabled,
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: "billing-service",
+		SampleRate:  cfg.Tracing.SampleRate,
+	})
+	if err != nil {
+		logger.Warn("failed to init tracer", slog.Any("error", err))
+	}
 
 	logger.Info("starting billing-service", slog.String("env", cfg.Env))
 
@@ -181,6 +192,11 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("failed to shutdown HTTP server gracefully", slog.Any("error", err))
+	}
+	if shutdownTracer != nil {
+		if err := shutdownTracer(shutdownCtx); err != nil {
+			logger.Error("failed to shutdown tracer", slog.Any("error", err))
+		}
 	}
 
 	logger.Info("billing-service exited properly")
