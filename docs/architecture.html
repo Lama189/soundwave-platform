@@ -173,14 +173,19 @@
 
     const NODES = [
         {
-            id: 'client', plain: 1, x: A, y: 40, w: 340, h: 100, acc: 'ext',
+            id: 'client', plain: 1, x: A, y: 40, w: 300, h: 100, acc: 'ext',
             title: 'Browser / API Client',
-            lines: ['curl \u00b7 Postman \u00b7 Frontend SPA', 'HTTP :8080 \u00b7 JSON + Bearer JWT']
+            lines: ['curl \u00b7 Postman \u00b7 Frontend SPA', 'HTTP :80 \u00b7 JSON + Bearer JWT']
         },
         {
-            id: 'psp', plain: 1, x: 470, y: 40, w: 340, h: 100, acc: 'edge',
+            id: 'nginx', plain: 1, x: 490, y: 40, w: 460, h: 100, acc: 'edge',
+            title: 'nginx (Reverse Proxy :80)',
+            lines: ['rate limit (auth 5r/s \u00b7 api 30r/s) \u00b7 keepalive', 'JSON logs \u00b7 X-Request-ID \u00b7 security headers']
+        },
+        {
+            id: 'psp', plain: 1, x: 1050, y: 40, w: 320, h: 100, acc: 'ext',
             title: 'Payment Provider / Webhooks',
-            lines: ['Mock PSP callbacks', 'POST /webhooks/{provider} \u2192 :8085']
+            lines: ['Mock PSP callbacks', 'POST /webhooks/{provider} \u2192 :80']
         },
         {
             id: 'api-gateway', x: A, y: R1, acc: 'edge',
@@ -356,8 +361,10 @@
     ];
 
     const EDGES = [
-        {f: ['client'], t: 'api-gateway', c: 'route', p: [[[240, 140], [240, 230]]], lp: [240, 185], l: 'HTTP :8080'},
-        {f: ['psp'], t: 'payment-service', c: 'route', p: [[[640, 140], [640, 165], [1415, 165], [1415, 792], [1400, 792]]], lp: [1040, 165], l: 'Webhook :8085'},
+        {f: ['client'], t: 'nginx', c: 'route', p: [[[390, 90], [490, 90]]], lp: [440, 90], l: 'HTTP :80'},
+        {f: ['psp'], t: 'nginx', c: 'route', p: [[[1050, 90], [950, 90]]], lp: [1000, 90], l: 'Webhook :80'},
+        {f: ['nginx'], t: 'api-gateway', c: 'route', p: [[[600, 140], [600, 165], [240, 165], [240, 230]]], lp: [420, 165], l: '/api/* \u2192 :8080'},
+        {f: ['nginx'], t: 'payment-service', c: 'route', p: [[[820, 140], [820, 165], [1415, 165], [1415, 792], [1400, 792]]], lp: [1120, 165], l: '/webhooks/* \u2192 :8085'},
 
         {f: ['api-gateway'], t: 'user-service', c: 'grpc', p: [[[380, 395], [380, 470]]], lp: [380, 432], l: 'gRPC :50051'},
         {f: ['api-gateway'], t: 'catalog-service', c: 'grpc', p: [[[670, 312], [820, 312]]], lp: [745, 312], l: 'gRPC :50052'},

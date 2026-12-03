@@ -46,12 +46,13 @@
 
 | Service | Language | Public / RPC Port | Observability Port | Responsibility |
 | --- | --- | --- | --- | --- |
-| `api-gateway` | Go | `:8080` (HTTP) | `:9090` (internal) | Edge routing, JWT validation, `x-request-id`, `otelhttp` |
+| `nginx` | Nginx | `:80` (HTTP) | `:80/nginx_status` | Reverse proxy, rate limiting, `X-Request-ID`, JSON logs |
+| `api-gateway` | Go | `:8080` (internal HTTP) | `:9090` (internal) | Edge routing, JWT validation, `x-request-id`, `otelhttp` |
 | `user-service` | Go | `:50051` (gRPC) | `:9090` (internal) | Registration, login, JWT rotation, Redis user cache |
 | `catalog-service` | Go | `:50052` (gRPC) | `:9090` (internal) | Artists, albums, tracks, playlists, MinIO URLs, entitlements |
 | `billing-service` | Go | `:50053` (gRPC health) | `:9090` (internal) | Wallets, double-entry ledger, payouts, FX conversion |
 | `order-service` | Go | `:50054` (gRPC) | `:9090` (internal) | Orders, Saga orchestrator, `SagaJanitor`, outbox relay |
-| `payment-service` | Go | `:50055` (gRPC), `:8085` (HTTP) | `:9090` (internal) | Payment sessions, PSP webhooks, idempotent refunds |
+| `payment-service` | Go | `:50055` (gRPC), `:8085` (internal HTTP) | `:9090` (internal) | Payment sessions, PSP webhooks, idempotent refunds |
 | `audio-worker` | Python | — (AMQP consumer) | `:9090` (internal) | FFmpeg transcoding, 30s preview, cover art extraction |
 
 ---
@@ -61,38 +62,20 @@
 
 <br>
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Client
-    participant Gateway as api-gateway
-    participant Payment as payment-service
-    participant Order as order-service (Saga)
-    participant Catalog as catalog-service
-    participant Billing as billing-service
+**1. Order Creation & Payment**
+1. Client sends `POST /api/v1/orders` via `nginx` → `api-gateway` → `order-service` (`CreateOrder`). `order-service` fetches live track/album prices from `catalog-service` over gRPC and persists the order in `pending_payment` state.
+2. Client initiates a payment session via `payment-service`. When the payment provider confirms payment via webhook (`POST /webhooks/{provider}`), `payment-service` atomically marks the payment as succeeded and records a `payment.succeeded` event in its transactional outbox.
 
-    Client->>Gateway: POST /api/v1/orders
-    Gateway->>Order: gRPC CreateOrder
-    Client->>Payment: Webhook / Payment Succeeded
-    Payment-->>Order: AMQP payment.succeeded (Outbox)
-    Order->>Order: StartFulfillment (Processing)
-    Order-->>Catalog: AMQP catalog.grant_entitlements
-    alt Entitlements Granted
-        Catalog-->>Order: AMQP saga.reply.catalog.entitlements_granted
-        Order-->>Billing: AMQP billing.settle_order
-        alt Billing Settled
-            Billing-->>Order: AMQP saga.reply.billing.settled
-            Order->>Order: Mark Paid
-        else Billing Failed (Compensate)
-            Billing-->>Order: AMQP saga.reply.billing.failed
-            Order-->>Catalog: AMQP catalog.revoke_entitlements
-            Order-->>Payment: AMQP payment.refund
-        end
-    else Entitlements Failed (Compensate)
-        Catalog-->>Order: AMQP saga.reply.catalog.entitlements_grant_failed
-        Order-->>Payment: AMQP payment.refund
-    end
-```
+**2. Saga Fulfillment (`order-service` Orchestrator)**
+1. `order-service` consumes `payment.succeeded`, transitions the order to `processing`, and publishes `catalog.grant_entitlements` to RabbitMQ via its outbox.
+2. `catalog-service` idempotently grants track/album ownership (`user_purchases` + inbox deduplication) and replies with `saga.reply.catalog.entitlements_granted`.
+3. `order-service` then publishes `billing.settle_order`. `billing-service` splits the revenue (85% artist wallet, 15% platform fee), writes immutable double-entry ledger rows, and replies with `saga.reply.billing.settled`.
+4. `order-service` transitions the order to `paid`.
+
+**3. Compensations & Timeout Recovery**
+- **Catalog grant fails:** `order-service` publishes `payment.refund` → `payment-service` refunds the payment and marks the order `failed`.
+- **Billing settlement fails:** `order-service` publishes `catalog.revoke_entitlements` to `catalog-service` and `payment.refund` to `payment-service` in reverse order.
+- **Step timeout / lost message:** `SagaJanitor` periodically scans stuck `processing` orders past their step deadline, retries the step up to `SAGA_MAX_STEP_RETRIES`, or triggers compensation automatically.
 
 </details>
 
@@ -141,8 +124,8 @@ docker compose up -d
 ```
 
 **Endpoints:**
-- API Gateway: `http://localhost:8080`
-- Payment Webhooks: `http://localhost:8085`
+- API Gateway (via Nginx): `http://localhost/api/v1/...`
+- Payment Webhooks (via Nginx): `http://localhost/webhooks/{provider}`
 - Grafana (Overview, Loki, Tempo, Prometheus): `http://localhost:3000` (`admin` / `admin` or `GRAFANA_ADMIN_*` from `.env`)
 - Prometheus: `http://localhost:9090`
 - Tempo: `http://localhost:3200` (OTLP gRPC `:4317`, HTTP `:4318`)
