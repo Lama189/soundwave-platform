@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     log_format: str = "json"
     metrics_port: int = 9090
 
+    otel_enabled: bool = True
+    otel_exporter_otlp_endpoint: str = "tempo:4317"
+    otel_sample_rate: float = 1.0
+
     audio_bitrate_kbps: int = 320
     audio_sample_rate_hz: int = 44100
     preview_duration_seconds: int = 30

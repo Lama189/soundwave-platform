@@ -1,8 +1,12 @@
 import asyncio
+import contextlib
 import json
+import logging
 from collections.abc import Callable
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+logger = logging.getLogger(__name__)
 
 
 async def start_observability_server(
@@ -42,13 +46,11 @@ async def start_observability_server(
             ).encode("ascii")
             writer.write(headers + body)
             await writer.drain()
-        except Exception:
-            pass
+        except (TimeoutError, ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
+            logger.debug("Observability HTTP request closed: %s", exc)
         finally:
             writer.close()
-            try:
+            with contextlib.suppress(ConnectionError, OSError):
                 await writer.wait_closed()
-            except Exception:
-                pass
 
     return await asyncio.start_server(handle_client, host="0.0.0.0", port=port)

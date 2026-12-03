@@ -12,12 +12,20 @@ from audio_worker.infrastructure.media import AudioProbe, FFmpegTranscoder
 from audio_worker.infrastructure.storage import MinioStorageClient
 from audio_worker.logging_config import setup_logging
 from audio_worker.service import AudioProcessor
+from audio_worker.tracing import init_tracer
 
 
 async def main() -> None:
     setup_logging(settings.log_level, settings.log_format)
     logger = logging.getLogger("audio_worker")
     logger.info("Starting Audio Worker...")
+
+    shutdown_tracer = init_tracer(
+        service_name="audio-worker",
+        endpoint=settings.otel_exporter_otlp_endpoint,
+        enabled=settings.otel_enabled,
+        sample_rate=settings.otel_sample_rate,
+    )
 
     storage = MinioStorageClient()
     await storage.ensure_buckets()
@@ -65,6 +73,7 @@ async def main() -> None:
     await consumer.close()
     await channel.close()
     await connection.close()
+    shutdown_tracer()
     logger.info("Audio Worker has been shut down correctly.")
 
 

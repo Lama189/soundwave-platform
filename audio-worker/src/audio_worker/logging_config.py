@@ -1,18 +1,24 @@
 import json
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
+from opentelemetry import trace
 
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, object] = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "service": "audio-worker",
             "logger": record.name,
             "message": record.getMessage(),
         }
+        sc = trace.get_current_span().get_span_context()
+        if sc.is_valid:
+            payload["trace_id"] = format(sc.trace_id, "032x")
+            payload["span_id"] = format(sc.span_id, "016x")
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)
