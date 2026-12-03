@@ -9,7 +9,9 @@ import (
 
 	"github.com/Lama189/soundwave-platform/order-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/order-service/internal/service/order"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -112,6 +114,9 @@ func (c *PaymentConsumer) Start(ctx context.Context) error {
 }
 
 func (c *PaymentConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("order-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	switch msg.RoutingKey {
 	case RoutingKeyPaymentSuccess:
 		c.handlePaymentSucceeded(ctx, msg)

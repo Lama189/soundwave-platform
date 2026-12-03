@@ -12,6 +12,8 @@ import (
 
 	"github.com/Lama189/soundwave-platform/order-service/internal/config"
 	"github.com/Lama189/soundwave-platform/order-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -159,7 +161,11 @@ func (r *OutboxRelay) processBatch(ctx context.Context, ch *amqp.Channel) {
 		routingKey := string(event.EventType)
 		exchange := selectExchange(event.EventType)
 
-		err := ch.PublishWithContext(ctx, exchange, routingKey, false, false, msg)
+		pubCtx, span := otel.Tracer("order-service").Start(ctx, "amqp.publish "+routingKey)
+		msg.Headers = amqp.Table(tracing.InjectAMQPHeaders(pubCtx, nil))
+
+		err := ch.PublishWithContext(pubCtx, exchange, routingKey, false, false, msg)
+		span.End()
 		if err != nil {
 			r.logger.Error("failed to publish order outbox event to rabbitmq",
 				slog.String("event_id", event.ID.String()),

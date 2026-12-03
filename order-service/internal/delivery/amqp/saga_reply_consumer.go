@@ -8,7 +8,9 @@ import (
 	"log/slog"
 
 	"github.com/Lama189/soundwave-platform/order-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -112,6 +114,9 @@ func (c *SagaReplyConsumer) Start(ctx context.Context) error {
 }
 
 func (c *SagaReplyConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("order-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	var event SagaReplyEvent
 	if err := json.Unmarshal(msg.Body, &event); err != nil {
 		c.logger.Error("failed to unmarshal saga reply json, sending to dlq",
