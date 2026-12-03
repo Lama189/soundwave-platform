@@ -10,6 +10,8 @@ import (
 
 type Config struct {
 	GRPC     GRPCConfig
+	HTTP     HTTPConfig
+	Log      LogConfig
 	JWT      JWTConfig
 	Postgres PostgresConfig
 	Redis    RedisConfig
@@ -17,6 +19,15 @@ type Config struct {
 
 type GRPCConfig struct {
 	Port string `env:"GRPC_PORT" env-default:":50051"`
+}
+
+type HTTPConfig struct {
+	Port string `env:"HTTP_PORT" env-default:":9090"`
+}
+
+type LogConfig struct {
+	Level  string `env:"LOG_LEVEL" env-default:"info"`
+	Format string `env:"LOG_FORMAT" env-default:"json"`
 }
 
 type JWTConfig struct {

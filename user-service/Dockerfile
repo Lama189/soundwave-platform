@@ -25,6 +25,6 @@ COPY --from=builder /app/bin/user-service .
 
 USER appuser
 
-EXPOSE 50051
+EXPOSE 50051 9090
 
 CMD ["./user-service"]
