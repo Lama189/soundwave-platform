@@ -19,9 +19,11 @@ import (
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/mock"
+	applogger "github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/service/payment"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/worker"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -33,13 +35,7 @@ func main() {
 
 	cfg := config.MustLoad()
 
-	var logHandler slog.Handler
-	if cfg.Env == "local" || cfg.Env == "dev" {
-		logHandler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
-	} else {
-		logHandler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
-	}
-	logger := slog.New(logHandler)
+	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "payment-service")
 	slog.SetDefault(logger)
 
 	logger.Info("starting payment-service", slog.String("env", cfg.Env))
@@ -48,20 +44,20 @@ func main() {
 		DSN: cfg.Postgres.URL,
 	})
 	if err != nil {
-		logger.Error("failed to init postgres pool", "error", err)
+		logger.Error("failed to init postgres pool", slog.Any("error", err))
 		os.Exit(1)
 	}
 	defer pgPool.Close()
 
 	if err := postgres.RunMigrations(ctx, pgPool); err != nil {
-		logger.Error("failed to apply migrations", "error", err)
+		logger.Error("failed to apply migrations", slog.Any("error", err))
 		os.Exit(1)
 	}
 	logger.Info("database migrations applied successfully")
 
 	amqpConn, err := amqp.Dial(cfg.RabbitMQ.URL)
 	if err != nil {
-		logger.Error("failed to connect to rabbitmq", "error", err)
+		logger.Error("failed to connect to rabbitmq", slog.Any("error", err))
 		os.Exit(1)
 	}
 	defer amqpConn.Close()
@@ -71,7 +67,7 @@ func main() {
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	if err != nil {
-		logger.Error("failed to connect to order-service", "url", cfg.Order.URL, "error", err)
+		logger.Error("failed to connect to order-service", slog.String("url", cfg.Order.URL), slog.Any("error", err))
 		os.Exit(1)
 	}
 	defer orderConn.Close()
@@ -84,43 +80,45 @@ func main() {
 	}
 
 	uowManager := postgres.NewUnitOfWorkManager(pgPool)
-	paymentService := payment.NewService(uowManager, orderClient, gateways)
+	paymentService := payment.NewService(uowManager, orderClient, gateways, logger.With("component", "payment_service"))
 
 	outboxRepo := postgres.NewOutboxRepository(pgPool)
-	outboxRelay := worker.NewOutboxRelay(amqpConn, outboxRepo, logger, cfg.Relay)
+	outboxRelay := worker.NewOutboxRelay(amqpConn, outboxRepo, logger.With("component", "outbox_relay"), cfg.Relay)
 	if err := outboxRelay.Start(ctx); err != nil {
-		logger.Error("failed to start outbox relay", "error", err)
+		logger.Error("failed to start outbox relay", slog.Any("error", err))
 		os.Exit(1)
 	}
 	logger.Info("outbox relay worker started successfully")
 
-	orderCommandConsumer := deliveryAmqp.NewOrderCommandConsumer(amqpConn, paymentService, logger)
+	orderCommandConsumer := deliveryAmqp.NewOrderCommandConsumer(amqpConn, paymentService, logger.With("component", "order_command_consumer"))
 	if err := orderCommandConsumer.Start(ctx); err != nil {
-		logger.Error("failed to start payment saga command consumer", "error", err)
+		logger.Error("failed to start payment saga command consumer", slog.Any("error", err))
 		os.Exit(1)
 	}
 	logger.Info("payment saga command consumer started successfully")
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(logger.With("component", "grpc"))),
+	)
 	paymentGrpcHandler := deliveryGrpc.NewPaymentGRPCServer(paymentService)
 	paymentpb.RegisterPaymentServiceServer(grpcServer, paymentGrpcHandler)
 
 	grpcLis, err := net.Listen("tcp", cfg.GRPC.Port)
 	if err != nil {
-		logger.Error("failed to listen on gRPC port", "port", cfg.GRPC.Port, "error", err)
+		logger.Error("failed to listen on gRPC port", slog.String("port", cfg.GRPC.Port), slog.Any("error", err))
 		os.Exit(1)
 	}
 
 	go func() {
-		logger.Info("payment-service gRPC server listening", "port", cfg.GRPC.Port)
+		logger.Info("payment-service gRPC server listening", slog.String("port", cfg.GRPC.Port))
 		if err := grpcServer.Serve(grpcLis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			logger.Error("gRPC server failed", "error", err)
+			logger.Error("gRPC server failed", slog.Any("error", err))
 			stop()
 		}
 	}()
 
 	webhookHandler := deliveryHttp.NewWebhookHandler(paymentService, cfg.Webhook.MaxWebhookBodySize)
-	httpRouter := deliveryHttp.NewRouter(webhookHandler)
+	httpRouter := deliveryHttp.NewRouter(webhookHandler, logger.With("component", "http"))
 
 	httpServer := &http.Server{
 		Addr:         cfg.HTTP.Port,
@@ -131,9 +129,47 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("payment-service HTTP server listening", "port", cfg.HTTP.Port)
+		logger.Info("payment-service HTTP server listening", slog.String("port", cfg.HTTP.Port))
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("HTTP server failed", "error", err)
+			logger.Error("HTTP server failed", slog.Any("error", err))
+			stop()
+		}
+	}()
+
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", promhttp.Handler())
+	metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := pgPool.Ping(checkCtx); err != nil {
+			logger.WarnContext(r.Context(), "healthz check failed: postgres", slog.Any("error", err))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"postgres"}`))
+			return
+		}
+		if amqpConn.IsClosed() {
+			logger.WarnContext(r.Context(), "healthz check failed: rabbitmq connection closed")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"rabbitmq"}`))
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	metricsServer := &http.Server{
+		Addr:              cfg.Metrics.Port,
+		Handler:           metricsMux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	go func() {
+		logger.Info("starting HTTP observability server", slog.String("port", cfg.Metrics.Port))
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("observability HTTP server failed", slog.Any("error", err))
 			stop()
 		}
 	}()
@@ -145,7 +181,10 @@ func main() {
 	defer cancelShutdown()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		logger.Error("HTTP server forced to shutdown", "error", err)
+		logger.Error("HTTP server forced to shutdown", slog.Any("error", err))
+	}
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("observability HTTP server forced to shutdown", slog.Any("error", err))
 	}
 
 	grpcServer.GracefulStop()

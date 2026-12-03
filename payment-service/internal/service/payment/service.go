@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
+	"github.com/Lama189/soundwave-platform/payment-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/uow"
 	"github.com/google/uuid"
 )
@@ -15,28 +18,40 @@ type Service struct {
 	uow         uow.Manager
 	orderClient OrderClient
 	gateways    map[domain.PaymentProvider]PaymentGateway
+	logger      *slog.Logger
 }
 
-func NewService(uow uow.Manager, orderClient OrderClient, gateways map[domain.PaymentProvider]PaymentGateway) *Service {
+func NewService(uow uow.Manager, orderClient OrderClient, gateways map[domain.PaymentProvider]PaymentGateway, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		uow:         uow,
 		orderClient: orderClient,
 		gateways:    gateways,
+		logger:      logger,
 	}
 }
 
-func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentSessionInput) (*PaymentSessionOutput, error) {
+func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentSessionInput) (_ *PaymentSessionOutput, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObservePaymentOperation("create_session", start, err)
+	}()
+
 	if err := input.Validate(); err != nil {
+		s.logger.WarnContext(ctx, "invalid create payment session input", slog.Any("error", err))
 		return nil, err
 	}
 
 	gateway, ok := s.gateways[input.Provider]
 	if !ok {
+		s.logger.WarnContext(ctx, "unsupported payment provider", slog.String("provider", string(input.Provider)))
 		return nil, fmt.Errorf("%w: %s", domain.ErrUnsupportedProvider, input.Provider)
 	}
 
 	var existingPayment *domain.Payment
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		p, err := work.Payments().GetByIdempotencyKey(ctx, input.IdempotencyKey)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -111,22 +126,36 @@ func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentS
 		return work.Payments().Create(ctx, payment)
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to save payment", slog.String("payment_id", payment.ID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("save payment: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "payment session created",
+		slog.String("payment_id", payment.ID.String()),
+		slog.String("order_id", payment.OrderID.String()),
+		slog.String("provider", string(payment.Provider)),
+	)
 
 	output := toPaymentSessionOutput(payment, session.RedirectURL)
 	output.ExpiresAt = session.ExpiresAt
 	return output, nil
 }
 
-func (s *Service) HandleWebhook(ctx context.Context, input HandleWebhookInput) error {
+func (s *Service) HandleWebhook(ctx context.Context, input HandleWebhookInput) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObservePaymentOperation("handle_webhook", start, err)
+	}()
+
 	gateway, ok := s.gateways[input.Provider]
 	if !ok {
+		s.logger.WarnContext(ctx, "unsupported webhook provider", slog.String("provider", string(input.Provider)))
 		return fmt.Errorf("%w: %s", domain.ErrUnsupportedProvider, input.Provider)
 	}
 
 	normalizedEvent, err := gateway.ParseAndVerifyWebhook(ctx, input.Payload, input.Signature)
 	if err != nil {
+		s.logger.WarnContext(ctx, "webhook verification failed", slog.String("provider", string(input.Provider)), slog.Any("error", err))
 		return fmt.Errorf("verify and parse webhook: %w", err)
 	}
 
@@ -260,17 +289,28 @@ func (s *Service) HandleWebhook(ctx context.Context, input HandleWebhookInput) e
 			return fmt.Errorf("update webhook event status: %w", err)
 		}
 
+		s.logger.InfoContext(ctx, "webhook processed",
+			slog.String("provider", string(input.Provider)),
+			slog.String("event_type", string(normalizedEvent.Type)),
+			slog.String("payment_id", payment.ID.String()),
+			slog.String("order_id", payment.OrderID.String()),
+		)
+
 		return nil
 	})
 }
 
-func (s *Service) GetPaymentByID(ctx context.Context, paymentID uuid.UUID) (*PaymentOutput, error) {
+func (s *Service) GetPaymentByID(ctx context.Context, paymentID uuid.UUID) (_ *PaymentOutput, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObservePaymentOperation("get_by_id", start, err)
+	}()
 	if paymentID == uuid.Nil {
 		return nil, fmt.Errorf("%w: payment id is required", domain.ErrInvalidInput)
 	}
 
 	var payment *domain.Payment
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		p, err := work.Payments().GetByID(ctx, paymentID)
 		if err != nil {
 			return err
@@ -287,13 +327,17 @@ func (s *Service) GetPaymentByID(ctx context.Context, paymentID uuid.UUID) (*Pay
 	return toPaymentOutput(payment), nil
 }
 
-func (s *Service) GetPaymentByOrderID(ctx context.Context, orderID uuid.UUID) (*PaymentOutput, error) {
+func (s *Service) GetPaymentByOrderID(ctx context.Context, orderID uuid.UUID) (_ *PaymentOutput, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObservePaymentOperation("get_by_order_id", start, err)
+	}()
 	if orderID == uuid.Nil {
 		return nil, fmt.Errorf("%w: order id is required", domain.ErrInvalidInput)
 	}
 
 	var payment *domain.Payment
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		p, err := work.Payments().GetByOrderID(ctx, orderID)
 		if err != nil {
 			return err
@@ -308,17 +352,25 @@ func (s *Service) GetPaymentByOrderID(ctx context.Context, orderID uuid.UUID) (*
 	return toPaymentOutput(payment), nil
 }
 
-func (s *Service) ProcessRefundCommand(ctx context.Context, input RefundCommandInput) error {
+func (s *Service) ProcessRefundCommand(ctx context.Context, input RefundCommandInput) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObservePaymentOperation("process_refund", start, err)
+	}()
+
 	if err := input.Validate(); err != nil {
+		s.logger.WarnContext(ctx, "invalid refund command input", slog.Any("error", err))
 		return err
 	}
 
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		alreadyProcessed, err := work.ProcessedCommands().HasBeenProcessed(ctx, input.CommandID)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "failed to check inbox for refund", slog.String("command_id", input.CommandID.String()), slog.Any("error", err))
 			return fmt.Errorf("check inbox: %w", err)
 		}
 		if alreadyProcessed {
+			s.logger.InfoContext(ctx, "refund command already processed, skipping", slog.String("command_id", input.CommandID.String()))
 			return nil
 		}
 
@@ -363,6 +415,11 @@ func (s *Service) ProcessRefundCommand(ctx context.Context, input RefundCommandI
 		if err := work.ProcessedCommands().MarkProcessed(ctx, input.CommandID, input.SagaID, "payment.refund"); err != nil {
 			return fmt.Errorf("mark command in inbox: %w", err)
 		}
+
+		s.logger.InfoContext(ctx, "refund command processed",
+			slog.String("payment_id", payment.ID.String()),
+			slog.String("order_id", input.OrderID.String()),
+		)
 
 		return nil
 	})

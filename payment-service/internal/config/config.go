@@ -12,12 +12,23 @@ type Config struct {
 	Env         string `env:"ENV" env-default:"local"`
 	GRPC        GRPCConfig
 	HTTP        HTTPConfig
+	Metrics     MetricsConfig
+	Log         LogConfig
 	Webhook     WebhookConfig
 	Postgres    PostgresConfig
 	RabbitMQ    RabbitMQConfig
 	Relay       RelayConfig
 	Order       OrderServiceConfig
 	MockAdapter MockAdapterConfig
+}
+
+type MetricsConfig struct {
+	Port string `env:"METRICS_PORT" env-default:":9090"`
+}
+
+type LogConfig struct {
+	Level  string `env:"LOG_LEVEL" env-default:"info"`
+	Format string `env:"LOG_FORMAT" env-default:"json"`
 }
 
 type GRPCConfig struct {

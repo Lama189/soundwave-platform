@@ -26,6 +26,6 @@ COPY --from=builder /app/bin/payment-service .
 
 USER appuser
 
-EXPOSE 50055 8085
+EXPOSE 50055 8085 9090
 
 CMD ["./payment-service"]

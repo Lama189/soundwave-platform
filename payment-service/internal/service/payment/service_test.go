@@ -163,7 +163,7 @@ func TestProcessRefundCommand_Success(t *testing.T) {
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
 
-	svc := payment.NewService(uowMgr, nil, nil)
+	svc := payment.NewService(uowMgr, nil, nil, nil)
 
 	input := payment.RefundCommandInput{
 		CommandID: commandID,
@@ -239,7 +239,7 @@ func TestProcessRefundCommand_IdempotencyFastPath(t *testing.T) {
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
 
-	svc := payment.NewService(uowMgr, nil, nil)
+	svc := payment.NewService(uowMgr, nil, nil, nil)
 
 	input := payment.RefundCommandInput{
 		CommandID: commandID,
@@ -277,7 +277,7 @@ func TestProcessRefundCommand_PaymentNotFound(t *testing.T) {
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
 
-	svc := payment.NewService(uowMgr, nil, nil)
+	svc := payment.NewService(uowMgr, nil, nil, nil)
 
 	input := payment.RefundCommandInput{
 		CommandID: uuid.New(),
@@ -291,7 +291,7 @@ func TestProcessRefundCommand_PaymentNotFound(t *testing.T) {
 }
 
 func TestProcessRefundCommand_ValidationError(t *testing.T) {
-	svc := payment.NewService(nil, nil, nil)
+	svc := payment.NewService(nil, nil, nil, nil)
 
 	if err := svc.ProcessRefundCommand(context.Background(), payment.RefundCommandInput{}); err == nil {
 		t.Fatal("expected error on empty input")
