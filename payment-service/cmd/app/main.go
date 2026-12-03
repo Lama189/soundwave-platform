@@ -19,12 +19,15 @@ import (
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/mock"
-	applogger "github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/service/payment"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/worker"
+	pkglogger "github.com/Lama189/soundwave-platform/pkg/logger"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -35,8 +38,18 @@ func main() {
 
 	cfg := config.MustLoad()
 
-	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "payment-service")
+	logger := pkglogger.New(cfg.Log.Level, cfg.Log.Format, "payment-service")
 	slog.SetDefault(logger)
+
+	shutdownTracer, err := tracing.Init(ctx, tracing.Config{
+		Enabled:     cfg.Tracing.Enabled,
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: "payment-service",
+		SampleRate:  cfg.Tracing.SampleRate,
+	})
+	if err != nil {
+		logger.Warn("failed to init tracer", slog.Any("error", err))
+	}
 
 	logger.Info("starting payment-service", slog.String("env", cfg.Env))
 
@@ -65,6 +78,7 @@ func main() {
 	orderConn, err := grpc.NewClient(
 		cfg.Order.URL,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 	)
 	if err != nil {
 		logger.Error("failed to connect to order-service", slog.String("url", cfg.Order.URL), slog.Any("error", err))
@@ -98,6 +112,7 @@ func main() {
 	logger.Info("payment saga command consumer started successfully")
 
 	grpcServer := grpc.NewServer(
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(logger.With("component", "grpc"))),
 	)
 	paymentGrpcHandler := deliveryGrpc.NewPaymentGRPCServer(paymentService)
@@ -122,7 +137,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:         cfg.HTTP.Port,
-		Handler:      httpRouter,
+		Handler:      otelhttp.NewHandler(httpRouter, "payment-service"),
 		ReadTimeout:  cfg.HTTP.ReadTimeout,
 		WriteTimeout: cfg.HTTP.WriteTimeout,
 		IdleTimeout:  cfg.HTTP.IdleTimeout,
@@ -185,6 +200,11 @@ func main() {
 	}
 	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("observability HTTP server forced to shutdown", slog.Any("error", err))
+	}
+	if shutdownTracer != nil {
+		if err := shutdownTracer(shutdownCtx); err != nil {
+			logger.Error("failed to shutdown tracer", slog.Any("error", err))
+		}
 	}
 
 	grpcServer.GracefulStop()

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -105,6 +107,9 @@ func (c *OrderCommandConsumer) Start(ctx context.Context) error {
 }
 
 func (c *OrderCommandConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("payment-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	if msg.RoutingKey != RoutingKeyRefundPayment {
 		c.logger.Warn("unhandled routing key, rejecting to dlq", slog.String("routing_key", msg.RoutingKey))
 		_ = msg.Nack(false, false)
