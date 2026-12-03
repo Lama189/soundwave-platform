@@ -260,6 +260,7 @@ services:
     depends_on:
       - prometheus
       - loki
+      - tempo
     networks:
       - backend-network
 
@@ -293,12 +294,28 @@ services:
     networks:
       - backend-network
 
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: soundwave-tempo
+    restart: unless-stopped
+    ports:
+      - "3200:3200"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./monitoring/tempo.yml:/etc/tempo.yml:ro
+      - tempo_data:/var/tempo
+    command: ["-config.file=/etc/tempo.yml"]
+    networks:
+      - backend-network
+
 volumes:
   pgdata:
   miniodata:
   prometheus_data:
   grafana_data:
   loki_data:
+  tempo_data:
 
 networks:
   backend-network:
