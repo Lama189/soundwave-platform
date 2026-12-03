@@ -3,9 +3,12 @@ package payout
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/billing-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/billing-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/uow"
 	"github.com/google/uuid"
 )
@@ -14,17 +17,26 @@ type PayoutService struct {
 	uow     UnitOfWorkManager
 	payouts PayoutRepository
 	wallets WalletRepository
+	logger  *slog.Logger
 }
 
-func NewPayoutService(uow UnitOfWorkManager, payouts PayoutRepository, wallets WalletRepository) *PayoutService {
+func NewPayoutService(uow UnitOfWorkManager, payouts PayoutRepository, wallets WalletRepository, logger *slog.Logger) *PayoutService {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &PayoutService{
 		uow:     uow,
 		payouts: payouts,
 		wallets: wallets,
+		logger:  logger,
 	}
 }
 
-func (s *PayoutService) RequestPayout(ctx context.Context, input RequestPayoutDTO) (*PayoutOutputDTO, error) {
+func (s *PayoutService) RequestPayout(ctx context.Context, input RequestPayoutDTO) (_ *PayoutOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "request", start, err)
+	}()
 	if input.ArtistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is required", domain.ErrInvalidInput)
 	}
@@ -42,7 +54,7 @@ func (s *PayoutService) RequestPayout(ctx context.Context, input RequestPayoutDT
 
 	var createdPayout *domain.Payout
 
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		wallet, err := work.Wallets().GetByArtistIDForUpdate(ctx, input.ArtistID)
 		if err != nil {
 			return fmt.Errorf("lock wallet for payout: %w", err)
@@ -102,19 +114,29 @@ func (s *PayoutService) RequestPayout(ctx context.Context, input RequestPayoutDT
 		return nil
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to request payout", slog.String("artist_id", input.ArtistID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("request payout transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "payout requested",
+		slog.String("payout_id", createdPayout.ID.String()),
+		slog.String("artist_id", input.ArtistID.String()),
+	)
 
 	return toPayoutOutputDTO(createdPayout), nil
 }
 
-func (s *PayoutService) ProcessPayout(ctx context.Context, payoutID uuid.UUID) (*PayoutOutputDTO, error) {
+func (s *PayoutService) ProcessPayout(ctx context.Context, payoutID uuid.UUID) (_ *PayoutOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "process", start, err)
+	}()
 	if payoutID == uuid.Nil {
 		return nil, fmt.Errorf("%w: payout id is required", domain.ErrInvalidInput)
 	}
 
 	var updatedPayout *domain.Payout
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		payout, err := work.Payouts().GetByID(ctx, payoutID)
 		if err != nil {
 			return fmt.Errorf("get payout %s: %w", payoutID, err)
@@ -143,13 +165,17 @@ func (s *PayoutService) ProcessPayout(ctx context.Context, payoutID uuid.UUID) (
 	return toPayoutOutputDTO(updatedPayout), nil
 }
 
-func (s *PayoutService) CompletePayout(ctx context.Context, input CompletePayoutDTO) (*PayoutOutputDTO, error) {
+func (s *PayoutService) CompletePayout(ctx context.Context, input CompletePayoutDTO) (_ *PayoutOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "complete", start, err)
+	}()
 	if input.PayoutID == uuid.Nil {
 		return nil, fmt.Errorf("%w: payout id is required", domain.ErrInvalidInput)
 	}
 
 	var completedPayout *domain.Payout
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		payout, err := work.Payouts().GetByID(ctx, input.PayoutID)
 		if err != nil {
 			return fmt.Errorf("get payout %s: %w", input.PayoutID, err)
@@ -223,7 +249,11 @@ func (s *PayoutService) CompletePayout(ctx context.Context, input CompletePayout
 	return toPayoutOutputDTO(completedPayout), nil
 }
 
-func (s *PayoutService) FailPayout(ctx context.Context, input FailPayoutDTO) (*PayoutOutputDTO, error) {
+func (s *PayoutService) FailPayout(ctx context.Context, input FailPayoutDTO) (_ *PayoutOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "fail", start, err)
+	}()
 	if input.PayoutID == uuid.Nil {
 		return nil, fmt.Errorf("%w: payout id is required", domain.ErrInvalidInput)
 	}
@@ -234,7 +264,7 @@ func (s *PayoutService) FailPayout(ctx context.Context, input FailPayoutDTO) (*P
 
 	var failedPayout *domain.Payout
 
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		payout, err := work.Payouts().GetByID(ctx, input.PayoutID)
 		if err != nil {
 			return fmt.Errorf("get payout %s: %w", input.PayoutID, err)
@@ -305,7 +335,11 @@ func (s *PayoutService) FailPayout(ctx context.Context, input FailPayoutDTO) (*P
 	return toPayoutOutputDTO(failedPayout), nil
 }
 
-func (s *PayoutService) GetPayout(ctx context.Context, payoutID uuid.UUID) (*PayoutOutputDTO, error) {
+func (s *PayoutService) GetPayout(ctx context.Context, payoutID uuid.UUID) (_ *PayoutOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "get", start, err)
+	}()
 	if payoutID == uuid.Nil {
 		return nil, fmt.Errorf("%w: payout id is required", domain.ErrInvalidInput)
 	}
@@ -318,7 +352,11 @@ func (s *PayoutService) GetPayout(ctx context.Context, payoutID uuid.UUID) (*Pay
 	return toPayoutOutputDTO(payout), nil
 }
 
-func (s *PayoutService) ListPayouts(ctx context.Context, input ListPayoutsDTO) (*PayoutListOutputDTO, error) {
+func (s *PayoutService) ListPayouts(ctx context.Context, input ListPayoutsDTO) (_ *PayoutListOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("payout", "list", start, err)
+	}()
 	if input.ArtistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is required", domain.ErrInvalidInput)
 	}

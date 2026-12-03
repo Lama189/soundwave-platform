@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/billing-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/billing-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/service/fx"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/uow"
 	"github.com/google/uuid"
@@ -16,11 +19,15 @@ type WalletService struct {
 	converter CurrencyConverter
 	wallets   WalletRepository
 	ledgers   LedgerRepository
+	logger    *slog.Logger
 }
 
-func NewWalletService(uow UnitOfWorkManager, converter CurrencyConverter, wallets WalletRepository, ledgers LedgerRepository) (*WalletService, error) {
+func NewWalletService(uow UnitOfWorkManager, converter CurrencyConverter, wallets WalletRepository, ledgers LedgerRepository, logger *slog.Logger) (*WalletService, error) {
 	if converter == nil {
 		return nil, errors.New("currency converter is not configured")
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	return &WalletService{
@@ -28,10 +35,15 @@ func NewWalletService(uow UnitOfWorkManager, converter CurrencyConverter, wallet
 		converter: converter,
 		wallets:   wallets,
 		ledgers:   ledgers,
+		logger:    logger,
 	}, nil
 }
 
-func (s *WalletService) GetOrCreateWallet(ctx context.Context, artistID uuid.UUID) (*WalletOutputDTO, error) {
+func (s *WalletService) GetOrCreateWallet(ctx context.Context, artistID uuid.UUID) (_ *WalletOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("wallet", "get_or_create", start, err)
+	}()
 	if artistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is required", domain.ErrInvalidInput)
 	}
@@ -64,7 +76,11 @@ func (s *WalletService) GetOrCreateWallet(ctx context.Context, artistID uuid.UUI
 	return toWalletOutputDTO(new, nil, nil), nil
 }
 
-func (s *WalletService) GetWallet(ctx context.Context, input GetWalletDTO) (*WalletOutputDTO, error) {
+func (s *WalletService) GetWallet(ctx context.Context, input GetWalletDTO) (_ *WalletOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("wallet", "get", start, err)
+	}()
 	if input.ArtistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is required", domain.ErrInvalidInput)
 	}
@@ -97,7 +113,11 @@ func (s *WalletService) GetWallet(ctx context.Context, input GetWalletDTO) (*Wal
 	return toWalletOutputDTO(wallet, &convertedBal.Converted, &convertedLocked.Converted), nil
 }
 
-func (s *WalletService) CreditBalance(ctx context.Context, input CreditBalanceDTO) (*CreditBalanceOutputDTO, error) {
+func (s *WalletService) CreditBalance(ctx context.Context, input CreditBalanceDTO) (_ *CreditBalanceOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("wallet", "credit_balance", start, err)
+	}()
 	if input.ArtistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is requered", domain.ErrInvalidInput)
 	}
@@ -115,7 +135,7 @@ func (s *WalletService) CreditBalance(ctx context.Context, input CreditBalanceDT
 	}
 
 	var output CreditBalanceOutputDTO
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		wallet, err := work.Wallets().GetByArtistIDForUpdate(ctx, input.ArtistID)
 		if err != nil {
 			return fmt.Errorf("lock wallet for update: %w", err)
@@ -161,7 +181,11 @@ func (s *WalletService) CreditBalance(ctx context.Context, input CreditBalanceDT
 	return &output, nil
 }
 
-func (s *WalletService) GetStatement(ctx context.Context, input GetStatementDTO) (*StatementOutputDTO, error) {
+func (s *WalletService) GetStatement(ctx context.Context, input GetStatementDTO) (_ *StatementOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("wallet", "get_statement", start, err)
+	}()
 	if input.ArtistID == uuid.Nil {
 		return nil, fmt.Errorf("%w: artist id is required", domain.ErrInvalidInput)
 	}

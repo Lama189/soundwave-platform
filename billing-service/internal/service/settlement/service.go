@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Lama189/soundwave-platform/billing-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/billing-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/uow"
 	"github.com/Lama189/soundwave-platform/pkg/itemtype"
 )
@@ -15,30 +18,43 @@ import (
 type Service struct {
 	uow                uow.Manager
 	platformFeePercent int
+	logger             *slog.Logger
 }
 
-func NewService(uow uow.Manager, platformFeePercent int) *Service {
+func NewService(uow uow.Manager, platformFeePercent int, logger *slog.Logger) *Service {
 	if platformFeePercent < 0 || platformFeePercent > 100 {
 		platformFeePercent = 15
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	return &Service{
 		uow:                uow,
 		platformFeePercent: platformFeePercent,
+		logger:             logger,
 	}
 }
 
-func (s *Service) ProcessSettleOrder(ctx context.Context, input SettleOrderInput) error {
+func (s *Service) ProcessSettleOrder(ctx context.Context, input SettleOrderInput) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("settlement", "settle_order", start, err)
+	}()
+
 	if err := input.Validate(); err != nil {
+		s.logger.WarnContext(ctx, "invalid settle order input", slog.Any("error", err))
 		return err
 	}
 
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		alreadyProcessed, err := work.ProcessedCommands().HasBeenProcessed(ctx, input.CommandID)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "failed to check inbox for settlement", slog.String("command_id", input.CommandID.String()), slog.Any("error", err))
 			return fmt.Errorf("check inbox: %w", err)
 		}
 		if alreadyProcessed {
+			s.logger.InfoContext(ctx, "settlement command already processed, skipping", slog.String("command_id", input.CommandID.String()))
 			return nil
 		}
 
@@ -119,6 +135,11 @@ func (s *Service) ProcessSettleOrder(ctx context.Context, input SettleOrderInput
 		if err := work.Outbox().Record(ctx, replyEvent); err != nil {
 			return fmt.Errorf("record outbox reply: %w", err)
 		}
+
+		s.logger.InfoContext(ctx, "order settled",
+			slog.String("order_id", input.OrderID.String()),
+			slog.Int("items_count", len(input.Items)),
+		)
 
 		if err := work.ProcessedCommands().MarkProcessed(ctx, input.CommandID, input.SagaID, "billing.settle_order"); err != nil {
 			return fmt.Errorf("mark command in inbox: %w", err)

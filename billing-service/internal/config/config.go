@@ -12,12 +12,23 @@ import (
 type Config struct {
 	Env      string `env:"ENV" env-default:"local"`
 	GRPC     GRPCConfig
+	HTTP     HTTPConfig
+	Log      LogConfig
 	Postgres PostgresConfig
 	Redis    RedisConfig
 	RabbitMQ RabbitMQConfig
 	FX       FXConfig
 	Billing  BillingConfig
 	Relay    RelayConfig
+}
+
+type HTTPConfig struct {
+	Port string `env:"HTTP_PORT" env-default:":9090"`
+}
+
+type LogConfig struct {
+	Level  string `env:"LOG_LEVEL" env-default:"info"`
+	Format string `env:"LOG_FORMAT" env-default:"json"`
 }
 
 type RelayConfig struct {

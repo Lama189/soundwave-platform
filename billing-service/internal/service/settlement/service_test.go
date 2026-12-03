@@ -173,7 +173,7 @@ func TestProcessSettleOrder_Success(t *testing.T) {
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
 
-	svc := settlement.NewService(uowMgr, 15)
+	svc := settlement.NewService(uowMgr, 15, nil)
 
 	input := settlement.SettleOrderInput{
 		CommandID:   commandID,
@@ -266,7 +266,7 @@ func TestProcessSettleOrder_IdempotencyFastPath(t *testing.T) {
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
 
-	svc := settlement.NewService(uowMgr, 15)
+	svc := settlement.NewService(uowMgr, 15, nil)
 
 	input := settlement.SettleOrderInput{
 		CommandID: commandID,
@@ -296,7 +296,7 @@ func TestProcessSettleOrder_IdempotencyFastPath(t *testing.T) {
 }
 
 func TestProcessSettleOrder_ValidationError(t *testing.T) {
-	svc := settlement.NewService(nil, 15)
+	svc := settlement.NewService(nil, 15, nil)
 
 	if err := svc.ProcessSettleOrder(context.Background(), settlement.SettleOrderInput{}); err == nil {
 		t.Fatal("expected error on invalid input")

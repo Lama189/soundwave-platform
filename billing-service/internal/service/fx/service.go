@@ -3,10 +3,12 @@ package fx
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Lama189/soundwave-platform/billing-service/internal/config"
 	"github.com/Lama189/soundwave-platform/billing-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/billing-service/internal/metrics"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 )
@@ -16,22 +18,31 @@ type FXService struct {
 	provider        RateProvider
 	defaultBaseCurr domain.Currency
 	sf              singleflight.Group
+	logger          *slog.Logger
 }
 
-func NewFXService(cache RateCache, provider RateProvider, cfg config.FXConfig) *FXService {
+func NewFXService(cache RateCache, provider RateProvider, cfg config.FXConfig, logger *slog.Logger) *FXService {
 	baseCurr := cfg.DefaultCurrency
 	if !baseCurr.IsValid() {
 		baseCurr = domain.CurrencyUSD
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	return &FXService{
 		cache:           cache,
 		provider:        provider,
 		defaultBaseCurr: baseCurr,
+		logger:          logger,
 	}
 }
 
-func (s *FXService) Convert(ctx context.Context, input ConvertCurrency) (ConvertCurrencyOutputDTO, error) {
+func (s *FXService) Convert(ctx context.Context, input ConvertCurrency) (_ ConvertCurrencyOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveBillingOperation("fx", "convert", start, err)
+	}()
 	if err := input.Source.Validate(); err != nil {
 		return ConvertCurrencyOutputDTO{}, fmt.Errorf("invalid source money: %w", err)
 	}
@@ -48,10 +59,18 @@ func (s *FXService) Convert(ctx context.Context, input ConvertCurrency) (Convert
 
 	rate, err := s.getRate(ctx, input.Source.Currency, input.TargetCurrency)
 	if err != nil {
+		metrics.RecordFXCacheOperation("get", "miss")
 		rate, err = s.fetchRate(ctx, input.Source.Currency, input.TargetCurrency)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "failed to get exchange rate",
+				slog.String("from", string(input.Source.Currency)),
+				slog.String("to", string(input.TargetCurrency)),
+				slog.Any("error", err),
+			)
 			return ConvertCurrencyOutputDTO{}, fmt.Errorf("get exchange rate: %w", err)
 		}
+	} else {
+		metrics.RecordFXCacheOperation("get", "hit")
 	}
 
 	sourceAmountDec := decimal.NewFromInt(input.Source.Amount)
@@ -86,7 +105,12 @@ func (s *FXService) fetchRate(ctx context.Context, from, to domain.Currency) (de
 		}
 
 		for targetCurr, r := range rates {
-			_ = s.cache.Set(bgCtx, s.defaultBaseCurr, targetCurr, r)
+			if setErr := s.cache.Set(bgCtx, s.defaultBaseCurr, targetCurr, r); setErr != nil {
+				metrics.RecordFXCacheOperation("set", "error")
+				s.logger.WarnContext(ctx, "failed to cache fx rate", slog.String("currency", string(targetCurr)), slog.Any("error", setErr))
+			} else {
+				metrics.RecordFXCacheOperation("set", "ok")
+			}
 		}
 
 		return rates, nil

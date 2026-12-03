@@ -26,6 +26,6 @@ COPY --from=builder /app/bin/billing-service .
 
 USER appuser
 
-EXPOSE 50053
+EXPOSE 50053 9090
 
 CMD ["./billing-service"]
