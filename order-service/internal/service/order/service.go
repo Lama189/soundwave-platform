@@ -3,9 +3,11 @@ package order
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Lama189/soundwave-platform/order-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/order-service/internal/metrics"
 	"github.com/Lama189/soundwave-platform/order-service/internal/uow"
 	"github.com/Lama189/soundwave-platform/pkg/itemtype"
 	"github.com/google/uuid"
@@ -17,14 +19,25 @@ type Service struct {
 	catalog        CatalogClient
 	stepTimeout    time.Duration
 	maxStepRetries int
+	logger         *slog.Logger
 }
 
-func NewService(uow UnitOfWorkManager, orders OrderRepository, catalog CatalogClient, defaultStepTimeout time.Duration, maxStepRetries int) *Service {
+func NewService(
+	uow UnitOfWorkManager,
+	orders OrderRepository,
+	catalog CatalogClient,
+	defaultStepTimeout time.Duration,
+	maxStepRetries int,
+	logger *slog.Logger,
+) *Service {
 	if defaultStepTimeout <= 0 {
 		defaultStepTimeout = 30 * time.Second
 	}
 	if maxStepRetries <= 0 {
 		maxStepRetries = 2
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	return &Service{
@@ -33,10 +46,15 @@ func NewService(uow UnitOfWorkManager, orders OrderRepository, catalog CatalogCl
 		catalog:        catalog,
 		stepTimeout:    defaultStepTimeout,
 		maxStepRetries: maxStepRetries,
+		logger:         logger,
 	}
 }
 
-func (s *Service) CreateOrder(ctx context.Context, input CreateOrderDTO) (*OrderOutputDTO, error) {
+func (s *Service) CreateOrder(ctx context.Context, input CreateOrderDTO) (_ *OrderOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("create", start, err)
+	}()
 	if input.BuyerUserID == uuid.Nil {
 		return nil, fmt.Errorf("%w: buyer user id is required", domain.ErrInvalidInput)
 	}
@@ -121,13 +139,25 @@ func (s *Service) CreateOrder(ctx context.Context, input CreateOrderDTO) (*Order
 		return nil
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to create order", slog.String("buyer_user_id", input.BuyerUserID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("create order transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "order created",
+		slog.String("order_id", order.ID.String()),
+		slog.String("buyer_user_id", order.BuyerUserID.String()),
+		slog.Int("items_count", len(domainItems)),
+	)
 
 	return toOrderOutputDTO(order), nil
 }
 
-func (s *Service) PayOrder(ctx context.Context, input PayOrderDTO) (*OrderOutputDTO, error) {
+func (s *Service) PayOrder(ctx context.Context, input PayOrderDTO) (_ *OrderOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("pay", start, err)
+	}()
+
 	if input.OrderID == uuid.Nil {
 		return nil, fmt.Errorf("%w: order id is required", domain.ErrInvalidInput)
 	}
@@ -136,7 +166,7 @@ func (s *Service) PayOrder(ctx context.Context, input PayOrderDTO) (*OrderOutput
 	}
 
 	var updatedOrder *domain.Order
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, input.OrderID)
 		if err != nil {
 			return fmt.Errorf("get order %s for payment: %w", input.OrderID, err)
@@ -166,13 +196,23 @@ func (s *Service) PayOrder(ctx context.Context, input PayOrderDTO) (*OrderOutput
 		return nil
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to pay order", slog.String("order_id", input.OrderID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("pay order transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "order payment started",
+		slog.String("order_id", updatedOrder.ID.String()),
+		slog.String("payment_id", input.PaymentID.String()),
+	)
 
 	return toOrderOutputDTO(updatedOrder), nil
 }
 
-func (s *Service) OnCatalogEntitlementsGranted(ctx context.Context, orderID uuid.UUID) error {
+func (s *Service) OnCatalogEntitlementsGranted(ctx context.Context, orderID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_catalog_granted", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -195,7 +235,11 @@ func (s *Service) OnCatalogEntitlementsGranted(ctx context.Context, orderID uuid
 	})
 }
 
-func (s *Service) OnBillingSettled(ctx context.Context, orderID uuid.UUID) error {
+func (s *Service) OnBillingSettled(ctx context.Context, orderID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_billing_settled", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -214,7 +258,11 @@ func (s *Service) OnBillingSettled(ctx context.Context, orderID uuid.UUID) error
 	})
 }
 
-func (s *Service) OnBillingFailed(ctx context.Context, orderID uuid.UUID, reason string) error {
+func (s *Service) OnBillingFailed(ctx context.Context, orderID uuid.UUID, reason string) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_billing_failed", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -237,7 +285,11 @@ func (s *Service) OnBillingFailed(ctx context.Context, orderID uuid.UUID, reason
 	})
 }
 
-func (s *Service) OnCatalogEntitlementsRevoked(ctx context.Context, orderID uuid.UUID) error {
+func (s *Service) OnCatalogEntitlementsRevoked(ctx context.Context, orderID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_catalog_revoked", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -265,7 +317,11 @@ func (s *Service) OnCatalogEntitlementsRevoked(ctx context.Context, orderID uuid
 	})
 }
 
-func (s *Service) OnCatalogEntitlementsFailed(ctx context.Context, orderID uuid.UUID, reason string) error {
+func (s *Service) OnCatalogEntitlementsFailed(ctx context.Context, orderID uuid.UUID, reason string) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_catalog_failed", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -288,7 +344,11 @@ func (s *Service) OnCatalogEntitlementsFailed(ctx context.Context, orderID uuid.
 	})
 }
 
-func (s *Service) OnPaymentRefunded(ctx context.Context, orderID uuid.UUID) error {
+func (s *Service) OnPaymentRefunded(ctx context.Context, orderID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_payment_refunded", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -307,7 +367,11 @@ func (s *Service) OnPaymentRefunded(ctx context.Context, orderID uuid.UUID) erro
 	})
 }
 
-func (s *Service) HandleTimeout(ctx context.Context, orderID uuid.UUID) error {
+func (s *Service) HandleTimeout(ctx context.Context, orderID uuid.UUID) (err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("saga_timeout", start, err)
+	}()
 	return s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, orderID)
 		if err != nil {
@@ -352,7 +416,12 @@ func (s *Service) HandleTimeout(ctx context.Context, orderID uuid.UUID) error {
 	})
 }
 
-func (s *Service) FailOrder(ctx context.Context, input FailOrderDTO) (*OrderOutputDTO, error) {
+func (s *Service) FailOrder(ctx context.Context, input FailOrderDTO) (_ *OrderOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("fail", start, err)
+	}()
+
 	if input.OrderID == uuid.Nil {
 		return nil, fmt.Errorf("%w: order id is required", domain.ErrInvalidInput)
 	}
@@ -361,7 +430,7 @@ func (s *Service) FailOrder(ctx context.Context, input FailOrderDTO) (*OrderOutp
 	}
 
 	var failedOrder *domain.Order
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, input.OrderID)
 		if err != nil {
 			return fmt.Errorf("get order %s for fail: %w", input.OrderID, err)
@@ -406,13 +475,23 @@ func (s *Service) FailOrder(ctx context.Context, input FailOrderDTO) (*OrderOutp
 		return nil
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to mark order failed", slog.String("order_id", input.OrderID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("fail order transaction: %w", err)
 	}
+
+	s.logger.WarnContext(ctx, "order marked as failed",
+		slog.String("order_id", failedOrder.ID.String()),
+		slog.String("reason", input.FailureReason),
+	)
 
 	return toOrderOutputDTO(failedOrder), nil
 }
 
-func (s *Service) GetOrder(ctx context.Context, input GetOrderDTO) (*OrderOutputDTO, error) {
+func (s *Service) GetOrder(ctx context.Context, input GetOrderDTO) (_ *OrderOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("get", start, err)
+	}()
 	if input.OrderID == uuid.Nil {
 		return nil, fmt.Errorf("%w: order id is required", domain.ErrInvalidInput)
 	}
@@ -429,7 +508,11 @@ func (s *Service) GetOrder(ctx context.Context, input GetOrderDTO) (*OrderOutput
 	return toOrderOutputDTO(order), nil
 }
 
-func (s *Service) ListBuyerOrders(ctx context.Context, input ListBuyerOrdersDTO) (*ListOrdersOutputDTO, error) {
+func (s *Service) ListBuyerOrders(ctx context.Context, input ListBuyerOrdersDTO) (_ *ListOrdersOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("list_buyer", start, err)
+	}()
 	if input.BuyerUserID == uuid.Nil {
 		return nil, fmt.Errorf("%w: buyer user id is required", domain.ErrInvalidInput)
 	}
@@ -456,13 +539,18 @@ func (s *Service) ListBuyerOrders(ctx context.Context, input ListBuyerOrdersDTO)
 	}, nil
 }
 
-func (s *Service) CancelOrder(ctx context.Context, input CancelOrderDTO) (*OrderOutputDTO, error) {
+func (s *Service) CancelOrder(ctx context.Context, input CancelOrderDTO) (_ *OrderOutputDTO, err error) {
+	start := time.Now()
+	defer func() {
+		metrics.ObserveOrderOperation("cancel", start, err)
+	}()
+
 	if input.OrderID == uuid.Nil {
 		return nil, fmt.Errorf("%w: order id is required", domain.ErrInvalidInput)
 	}
 
 	var cancelledOrder *domain.Order
-	err := s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		order, err := work.Orders().GetByIDForUpdate(ctx, input.OrderID)
 		if err != nil {
 			return fmt.Errorf("get order for cancellation: %w", err)
@@ -489,8 +577,11 @@ func (s *Service) CancelOrder(ctx context.Context, input CancelOrderDTO) (*Order
 		return nil
 	})
 	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to cancel order", slog.String("order_id", input.OrderID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("cancel order transaction: %w", err)
 	}
+
+	s.logger.InfoContext(ctx, "order cancelled", slog.String("order_id", cancelledOrder.ID.String()))
 
 	return toOrderOutputDTO(cancelledOrder), nil
 }

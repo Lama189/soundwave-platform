@@ -119,7 +119,7 @@ func setupService(t *testing.T, order *domain.Order) (*Service, *mockOrderRepo, 
 	}
 	uowManager := &mockUoWManager{work: uowWork}
 
-	svc := NewService(uowManager, orderRepo, nil, 10*time.Second, 2)
+	svc := NewService(uowManager, orderRepo, nil, 10*time.Second, 2, nil)
 	return svc, orderRepo, outboxRepo
 }
 

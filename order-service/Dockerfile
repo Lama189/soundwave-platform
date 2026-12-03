@@ -26,6 +26,6 @@ COPY --from=builder /app/bin/order-service .
 
 USER appuser
 
-EXPOSE 50054
+EXPOSE 50054 9090
 
 CMD ["./order-service"]
