@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -109,6 +111,9 @@ func (c *OrderPaidConsumer) Start(ctx context.Context) error {
 }
 
 func (c *OrderPaidConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("catalog-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	switch msg.RoutingKey {
 	case RoutingKeyGrantEntitlements:
 		c.handleGrantEntitlements(ctx, msg)

@@ -14,7 +14,6 @@ import (
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/config"
 	deliveryAmqp "github.com/Lama189/soundwave-platform/catalog-service/internal/delivery/amqp"
 	deliveryGrpc "github.com/Lama189/soundwave-platform/catalog-service/internal/delivery/grpc"
-	applogger "github.com/Lama189/soundwave-platform/catalog-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/infrastructure/storage"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/album"
@@ -24,8 +23,11 @@ import (
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/user_purchase"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/worker"
 	catalogpb "github.com/Lama189/soundwave-platform/gen/go/catalog/v1"
+	pkglogger "github.com/Lama189/soundwave-platform/pkg/logger"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 )
 
@@ -34,8 +36,18 @@ func main() {
 	defer stop()
 
 	cfg := config.MustLoad()
-	logger := applogger.New(cfg.Log.Level, cfg.Log.Format, "catalog-service")
+	logger := pkglogger.New(cfg.Log.Level, cfg.Log.Format, "catalog-service")
 	slog.SetDefault(logger)
+
+	shutdownTracer, err := tracing.Init(ctx, tracing.Config{
+		Enabled:     cfg.Tracing.Enabled,
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: "catalog-service",
+		SampleRate:  cfg.Tracing.SampleRate,
+	})
+	if err != nil {
+		logger.Warn("failed to init tracer", slog.Any("error", err))
+	}
 
 	pgPool, err := postgres.NewPool(ctx, postgres.Config{
 		DSN: cfg.Postgres.URL,
@@ -116,6 +128,7 @@ func main() {
 	}
 
 	grpcServer := grpc.NewServer(
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.UnaryInterceptor(deliveryGrpc.UnaryServerInterceptor(logger.With("component", "grpc"))),
 	)
 	artistGrpcHandler := deliveryGrpc.NewArtistGRPCServer(artistService)
@@ -189,6 +202,11 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("failed to shutdown HTTP server gracefully", slog.Any("error", err))
+	}
+	if shutdownTracer != nil {
+		if err := shutdownTracer(shutdownCtx); err != nil {
+			logger.Error("failed to shutdown tracer", slog.Any("error", err))
+		}
 	}
 
 	logger.Info("server exited properly")

@@ -10,7 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 type S3EventNotification struct {
@@ -94,6 +96,9 @@ func (c *RawAudioConsumer) Start(ctx context.Context) error {
 }
 
 func (c *RawAudioConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("catalog-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	var event S3EventNotification
 	if err := json.Unmarshal(msg.Body, &event); err != nil {
 		c.logger.Warn("failed to unmarshal s3 event json", slog.String("error", err.Error()))

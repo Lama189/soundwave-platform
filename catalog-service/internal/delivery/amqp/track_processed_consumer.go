@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/service/track"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
 )
 
 const (
@@ -88,6 +90,9 @@ func (c *TrackProcessedConsumer) Start(ctx context.Context) error {
 }
 
 func (c *TrackProcessedConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
+	ctx = tracing.ExtractAMQPHeaders(ctx, msg.Headers)
+	ctx, span := otel.Tracer("catalog-service").Start(ctx, "amqp.consume "+msg.RoutingKey)
+	defer span.End()
 	switch msg.RoutingKey {
 	case RoutingKeyTrackProcessed:
 		c.handleTrackProcessed(ctx, msg)

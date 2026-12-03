@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	applogger "github.com/Lama189/soundwave-platform/catalog-service/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/metrics"
+	pkglogger "github.com/Lama189/soundwave-platform/pkg/logger"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -19,7 +19,7 @@ const requestIDMetadataKey = "x-request-id"
 func UnaryServerInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		reqID := extractOrGenerateRequestID(ctx)
-		ctx = applogger.WithRequestID(ctx, reqID)
+		ctx = pkglogger.WithRequestID(ctx, reqID)
 
 		metrics.GRPCRequestsInProgress.WithLabelValues(info.FullMethod).Inc()
 		defer metrics.GRPCRequestsInProgress.WithLabelValues(info.FullMethod).Dec()
