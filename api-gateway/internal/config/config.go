@@ -13,8 +13,15 @@ type Config struct {
 	HTTP     HTTPConfig
 	Metrics  MetricsConfig
 	Log      LogConfig
+	Tracing  TracingConfig
 	JWT      JWTConfig
 	Services ServicesConfig
+}
+
+type TracingConfig struct {
+	Enabled    bool    `env:"OTEL_ENABLED" env-default:"true"`
+	Endpoint   string  `env:"OTEL_EXPORTER_OTLP_ENDPOINT" env-default:"tempo:4317"`
+	SampleRate float64 `env:"OTEL_SAMPLE_RATE" env-default:"1.0"`
 }
 
 type MetricsConfig struct {

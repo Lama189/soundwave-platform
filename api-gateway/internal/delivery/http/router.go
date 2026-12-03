@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/Lama189/soundwave-platform/api-gateway/internal/infrastructure/jwt"
-	applogger "github.com/Lama189/soundwave-platform/api-gateway/internal/infrastructure/logger"
 	"github.com/Lama189/soundwave-platform/api-gateway/internal/metrics"
+	pkglogger "github.com/Lama189/soundwave-platform/pkg/logger"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
@@ -116,7 +116,7 @@ func NewRouter(
 func requestIDContextMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reqID := middleware.GetReqID(r.Context()); reqID != "" {
-			r = r.WithContext(applogger.WithRequestID(r.Context(), reqID))
+			r = r.WithContext(pkglogger.WithRequestID(r.Context(), reqID))
 		}
 		next.ServeHTTP(w, r)
 	})

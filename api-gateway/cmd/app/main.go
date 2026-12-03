@@ -14,19 +14,31 @@ import (
 	deliveryHttp "github.com/Lama189/soundwave-platform/api-gateway/internal/delivery/http"
 	"github.com/Lama189/soundwave-platform/api-gateway/internal/grpcclient"
 	"github.com/Lama189/soundwave-platform/api-gateway/internal/infrastructure/jwt"
-	"github.com/Lama189/soundwave-platform/api-gateway/internal/infrastructure/logger"
 	artistUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/artist"
 	orderUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/order"
 	trackUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/track"
+	"github.com/Lama189/soundwave-platform/pkg/logger"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc/connectivity"
 )
 
 func main() {
 	cfg := config.MustLoad()
 
-	log := logger.NewWithConfig(cfg.Log.Level, cfg.Log.Format, "api-gateway")
+	log := logger.New(cfg.Log.Level, cfg.Log.Format, "api-gateway")
 	slog.SetDefault(log)
+
+	shutdownTracer, err := tracing.Init(context.Background(), tracing.Config{
+		Enabled:     cfg.Tracing.Enabled,
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: "api-gateway",
+		SampleRate:  cfg.Tracing.SampleRate,
+	})
+	if err != nil {
+		log.Warn("failed to init tracer", slog.String("error", err.Error()))
+	}
 	log.Info(
 		"starting API Gateway",
 		slog.String("env", cfg.Env),
@@ -108,7 +120,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         cfg.HTTP.Port,
-		Handler:      router,
+		Handler:      otelhttp.NewHandler(router, "api-gateway"),
 		ReadTimeout:  cfg.HTTP.ReadTimeout,
 		WriteTimeout: cfg.HTTP.WriteTimeout,
 		IdleTimeout:  cfg.HTTP.IdleTimeout,
@@ -175,6 +187,11 @@ func main() {
 
 	if err := clientMgr.Close(); err != nil {
 		log.Error("failed to close gRPC connections", slog.String("error", err.Error()))
+	}
+	if shutdownTracer != nil {
+		if err := shutdownTracer(shutdownCtx); err != nil {
+			log.Error("failed to shutdown tracer", slog.String("error", err.Error()))
+		}
 	}
 
 	log.Info("API Gateway stopped gracefully")
