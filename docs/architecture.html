@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>soundwave-platform — Architecture</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            overflow: hidden;
+            background: #05080C
+        }
+
+        html, body, #map, #map * {
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent
+        }
+
+        #map {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            cursor: grab;
+            touch-action: none
+        }
+
+        #map.drag {
+            cursor: grabbing
+        }
+
+        #map text {
+            text-shadow: 0 0 7px rgba(110, 190, 225, .16)
+        }
+
+        .edge, .gnode {
+            transition: opacity .16s ease
+        }
+
+        svg.iso .gnode:not(.on) {
+            opacity: .08
+        }
+
+        svg.iso .edge:not(.on) {
+            opacity: .04
+        }
+
+        .gnode.sel .bk {
+            stroke: #FF3B47 !important;
+            stroke-width: 2.4
+        }
+
+        #fx {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, .22) 2px 4px),
+            radial-gradient(120% 90% at 50% 45%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, .7) 100%);
+            mix-blend-mode: multiply
+        }
+
+        #sweep {
+            position: fixed;
+            left: 0;
+            right: 0;
+            height: 180px;
+            pointer-events: none;
+            background: linear-gradient(180deg, rgba(90, 190, 220, 0), rgba(90, 190, 220, .045) 50%, rgba(90, 190, 220, 0));
+            animation: sw 11s linear infinite
+        }
+
+        @keyframes sw {
+            from {
+                top: -200px
+            }
+            to {
+                top: 100%
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            #sweep {
+                display: none
+            }
+
+            .edge, .gnode {
+                transition: none
+            }
+        }
+    </style>
+</head>
+<body>
+<svg id="map" viewBox="-60 -60 2960 1560" preserveAspectRatio="xMidYMid meet" role="img"
+     aria-label="soundwave-platform microservices architecture"></svg>
+<div id="sweep"></div>
+<div id="fx"></div>
+<script>
+    const NS = 'http://www.w3.org/2000/svg';
+    const C = {
+        bg: '#05080C',
+        plate: '#0C1119',
+        block: '#080C12',
+        pod: '#0A0F16',
+        hair: '#2E3946',
+        text: '#C3D0DC',
+        dim: '#7A8A9C',
+        faint: '#4E5C6B',
+        steel: '#8FB0CE',
+        white: '#E4EDF5',
+        cyan: '#2FD4E8',
+        red: '#FF3B47',
+        amber: '#E8B13D',
+        green: '#5BD18B',
+        lav: '#B48CFF'
+    };
+    const ACC = {svc: C.steel, data: C.cyan, edge: C.red, msg: C.amber, obs: C.green, ext: C.steel};
+    const WASH = {
+        svc: 'rgba(143,176,206,.075)', data: 'rgba(47,212,232,.075)', edge: 'rgba(255,59,71,.075)',
+        msg: 'rgba(232,177,61,.075)', obs: 'rgba(91,209,139,.075)', ext: 'rgba(143,176,206,.055)'
+    };
+    const ADV = 0.6;
+
+    function wpx(s, z) {
+        return s.length * z * ADV;
+    }
+
+    function fit(s, mw, z) {
+        const n = Math.floor(mw / (z * ADV));
+        return s.length > n ? s.slice(0, Math.max(0, n - 1)) + '\u2026' : s;
+    }
+
+    function E(n, a) {
+        const x = document.createElementNS(NS, n);
+        for (const k in a) if (a[k] != null) x.setAttribute(k, a[k]);
+        return x;
+    }
+
+    function T(x, y, s, o) {
+        o = o || {};
+        const z = o.s || 10.5, out = o.mw ? fit(s, o.mw, z) : s;
+        const t = E('text', {
+            x, y,
+            'font-family': 'IBM Plex Mono, monospace',
+            'font-size': z,
+            'font-weight': o.w || 400,
+            fill: o.f || C.dim,
+            'text-anchor': o.a || 'start',
+            'letter-spacing': o.ls || 0
+        });
+        t.textContent = out;
+        return t;
+    }
+
+    function bk(g, x, y, w, h, col, L, cls) {
+        [[x, y + L, x, y, x + L, y], [x + w - L, y, x + w, y, x + w, y + L], [x + w, y + h - L, x + w, y + h, x + w - L, y + h], [x + L, y + h, x, y + h, x, y + h - L]]
+            .forEach(p => g.appendChild(E('path', {
+                class: cls,
+                d: 'M ' + p[0] + ' ' + p[1] + ' L ' + p[2] + ' ' + p[3] + ' L ' + p[4] + ' ' + p[5],
+                stroke: col,
+                'stroke-width': 1.5,
+                fill: 'none'
+            })));
+    }
+
+    const A = 90, B = 820, Cc = 1550, D = 2240;
+    const R1 = 230, R2 = 470, R3 = 710, R4 = 950, R5 = 1190;
+    const CW = 580, CH = 165, PW = 196, PH = 76, GX = 30, BW = CW - PW - GX;
+
+    const NODES = [
+        {
+            id: 'client', plain: 1, x: A, y: 40, w: 340, h: 100, acc: 'ext',
+            title: 'Browser / API Client',
+            lines: ['curl \u00b7 Postman \u00b7 Frontend SPA', 'HTTP :8080 \u00b7 JSON + Bearer JWT']
+        },
+        {
+            id: 'psp', plain: 1, x: 470, y: 40, w: 340, h: 100, acc: 'edge',
+            title: 'Payment Provider / Webhooks',
+            lines: ['Mock PSP callbacks', 'POST /webhooks/{provider} \u2192 :8085']
+        },
+        {
+            id: 'api-gateway', x: A, y: R1, acc: 'edge',
+            svcs: [{n: 'api-gateway', k: 'HTTP :8080', sel: 'public edge', m: 1}],
+            ctrl: ['Go 1.26', 'chi + otelhttp'],
+            pod: 'api-gateway',
+            cont: ['api-gateway', 'public :8080 \u00b7 obs :9090', 'JWT verify \u00b7 x-request-id \u00b7 otelgrpc'],
+            extra: ['routes /api/v1/auth, artists, albums, tracks, playlists, orders', 'injects traceparent + x-user-id + x-request-id']
+        },
+        {
+            id: 'user-service', x: A, y: R2, acc: 'svc',
+            svcs: [{n: 'user-service', k: 'gRPC :50051', sel: 'internal', m: 1}],
+            ctrl: ['Go 1.26', 'gRPC + otelgrpc'],
+            pod: 'user-service',
+            cont: ['user-service', 'gRPC :50051 \u00b7 obs :9090', 'bcrypt \u00b7 JWT HS256 \u00b7 cleanenv'],
+            extra: ['register, login, refresh token rotation, role updates', 'caches user profiles & refresh tokens in Redis']
+        },
+        {
+            id: 'pg-user', x: A, y: R3, acc: 'data',
+            svcs: [{n: 'postgres', k: 'user_db :5432', sel: 'pgx/v5 + goose'}],
+            ctrl: ['PostgreSQL 16', 'alpine'],
+            pod: 'postgres:5432',
+            cont: ['user_db', 'users table \u00b7 UUID PK', 'goose auto-migrations on boot'],
+            extra: ['isolated logical database inside shared PostgreSQL', 'credentials via DATABASE_URL']
+        },
+        {
+            id: 'redis', x: A, y: R4, acc: 'data',
+            svcs: [{n: 'redis', k: 'TCP :6379', sel: 'go-redis/v9'}],
+            ctrl: ['Redis 7', 'alpine'],
+            pod: 'redis:6379',
+            cont: ['redis-server', 'DB 0: user-service cache', 'DB 1: billing FX rates cache'],
+            extra: ['user profile TTL 15m \u00b7 refresh token TTL 720h', 'FX exchange rates TTL 1h']
+        },
+        {
+            id: 'grafana', x: A, y: R5, acc: 'obs',
+            svcs: [{n: 'grafana', k: 'HTTP :3000', sel: 'provisioning'}],
+            ctrl: ['Grafana', 'latest'],
+            pod: 'soundwave-grafana',
+            cont: ['grafana', 'HTTP :3000 \u00b7 admin UI', 'Prometheus + Loki + Tempo'],
+            extra: ['dashboard: Soundwave Platform - Overview', 'tracesToLogsV2 + derivedFields (trace_id \u2194 Loki)']
+        },
+
+        {
+            id: 'catalog-service', x: B, y: R1, acc: 'svc',
+            svcs: [{n: 'catalog-service', k: 'gRPC :50052', sel: 'internal', m: 1}],
+            ctrl: ['Go 1.26', 'gRPC + AMQP + otel'],
+            pod: 'catalog-service',
+            cont: ['catalog-service', 'gRPC :50052 \u00b7 obs :9090', 'MinIO presigned URLs \u00b7 Outbox'],
+            extra: ['artists, albums, tracks, playlists, likes, purchases', 'grants/revokes entitlements in Saga + Inbox']
+        },
+        {
+            id: 'order-service', x: B, y: R2, acc: 'svc',
+            svcs: [{n: 'order-service', k: 'gRPC :50054', sel: 'internal', m: 1}],
+            ctrl: ['Go 1.26', 'Saga Orchestrator'],
+            pod: 'order-service',
+            cont: ['order-service', 'gRPC :50054 \u00b7 obs :9090', 'SagaJanitor \u00b7 OutboxRelay'],
+            extra: ['orchestrates Pay \u2192 Grant \u2192 Settle \u2192 Paid', 'compensations: revoke_entitlements + payment.refund']
+        },
+        {
+            id: 'payment-service', x: B, y: R3, acc: 'svc',
+            svcs: [{n: 'payment-service', k: 'gRPC :50055', sel: 'internal', m: 1},
+                {n: 'webhooks', k: 'HTTP :8085', sel: 'chi + otelhttp'}],
+            ctrl: ['Go 1.26', 'gRPC + HTTP + AMQP'],
+            pod: 'payment-service',
+            cont: ['payment-service', 'gRPC :50055 \u00b7 HTTP :8085 \u00b7 obs :9090', 'idempotency key \u00b7 OutboxRelay'],
+            extra: ['MockPaymentGateway \u00b7 verifies webhook signatures', 'handles payment.refund Saga compensation']
+        },
+        {
+            id: 'billing-service', x: B, y: R4, acc: 'svc',
+            svcs: [{n: 'billing-service', k: 'gRPC :50053', sel: 'health + AMQP', m: 1}],
+            ctrl: ['Go 1.26', 'AMQP + Outbox'],
+            pod: 'billing-service',
+            cont: ['billing-service', 'gRPC :50053 \u00b7 obs :9090', 'Double-Entry Ledger \u00b7 FX \u00b7 Payouts'],
+            extra: ['settles artist share (85%) & platform fee (15%)', 'OpenER FX adapter + Redis cache + Inbox']
+        },
+        {
+            id: 'prometheus', x: B, y: R5, acc: 'obs',
+            svcs: [{n: 'prometheus', k: 'HTTP :9090', sel: '7 scrape targets'}],
+            ctrl: ['Prometheus', 'latest'],
+            pod: 'soundwave-prometheus',
+            cont: ['prometheus', 'HTTP :9090 \u00b7 15s scrape', 'HTTP, gRPC, business & worker metrics'],
+            extra: ['scrapes :9090/metrics on all 7 backend containers', 'backing datasource for Grafana + ServiceMap']
+        },
+
+        {
+            id: 'pg-catalog', x: Cc, y: R1, acc: 'data',
+            svcs: [{n: 'postgres', k: 'catalog_db :5432', sel: 'UoW + Outbox'}],
+            ctrl: ['PostgreSQL 16', 'alpine'],
+            pod: 'catalog_db',
+            cont: ['catalog_db', 'artists, albums, tracks, playlists', 'user_purchases · outbox · inbox'],
+            extra: ['atomic status transitions + outbox events', 'idempotent Saga command processing']
+        },
+        {
+            id: 'pg-order', x: Cc, y: R2, acc: 'data',
+            svcs: [{n: 'postgres', k: 'order_db :5432', sel: 'UoW + Outbox'}],
+            ctrl: ['PostgreSQL 16', 'alpine'],
+            pod: 'order_db',
+            cont: ['order_db', 'orders · order_items · saga state', 'outbox_events · step_retries'],
+            extra: ['persists saga step deadlines for SagaJanitor', 'transactional outbox for order commands/events']
+        },
+        {
+            id: 'pg-payment', x: Cc, y: R3, acc: 'data',
+            svcs: [{n: 'postgres', k: 'payment_db :5432', sel: 'UoW + Outbox'}],
+            ctrl: ['PostgreSQL 16', 'alpine'],
+            pod: 'payment_db',
+            cont: ['payment_db', 'payments · webhook_events', 'outbox · processed_commands'],
+            extra: ['webhook deduplication by external_event_id', 'idempotent refund command handling']
+        },
+        {
+            id: 'pg-billing', x: Cc, y: R4, acc: 'data',
+            svcs: [{n: 'postgres', k: 'billing_db :5432', sel: 'UoW + Outbox'}],
+            ctrl: ['PostgreSQL 16', 'alpine'],
+            pod: 'billing_db',
+            cont: ['billing_db', 'wallets · ledger_entries · payouts', 'outbox · processed_commands'],
+            extra: ['immutable double-entry ledger rows', 'artist balance & locked_balance tracking']
+        },
+        {
+            id: 'loki', x: Cc, y: R5, acc: 'obs',
+            svcs: [{n: 'loki + promtail', k: 'HTTP :3100', sel: 'Docker SD'}],
+            ctrl: ['Loki 2.9', 'Promtail 2.9'],
+            pod: 'soundwave-loki',
+            cont: ['loki + promtail', 'HTTP :3100 \u00b7 /var/run/docker.sock', 'labels: container, service'],
+            extra: ['collects JSON stdout logs from all containers', 'indexes request_id, trace_id, span_id']
+        },
+
+        {
+            id: 'minio', x: D, y: R1, acc: 'data',
+            svcs: [{n: 'minio', k: 'S3 :9000', sel: 'Console :9001'}],
+            ctrl: ['MinIO', 'latest'],
+            pod: 'minio:9000',
+            cont: ['minio', 'buckets: raw, audio, covers', 'AMQP notify \u2192 tracks.raw.uploaded'],
+            extra: ['presigned upload & audio stream URLs', 'triggers raw audio ingestion via RabbitMQ']
+        },
+        {
+            id: 'rabbitmq', x: D, y: R2, acc: 'msg',
+            svcs: [{n: 'rabbitmq', k: 'AMQP :5672', sel: 'UI :15672'}],
+            ctrl: ['RabbitMQ 3', 'management-alpine'],
+            pod: 'soundwave-rabbitmq',
+            cont: ['rabbitmq', 'order.commands · order.saga.replies', 'payment-events · catalog-events'],
+            extra: ['Dead Letter Exchange (soundwave.dlx / dlq)', 'carries W3C traceparent in AMQP headers']
+        },
+        {
+            id: 'audio-worker', x: D, y: R3, acc: 'msg',
+            svcs: [{n: 'audio-worker', k: 'HTTP :9090', sel: 'Python 3.13', m: 1}],
+            ctrl: ['Python 3.13', 'aio-pika + FFmpeg'],
+            pod: 'audio-worker',
+            cont: ['audio-worker', 'obs :9090 \u00b7 OTel + JSON logs', 'FFprobe + FFmpeg transcoding'],
+            extra: ['consumes track.uploaded \u2192 MP3 + 30s preview + cover', 'publishes track.processed / track.processing_failed']
+        },
+        {
+            id: 'tempo', x: D, y: R5, acc: 'obs',
+            svcs: [{n: 'tempo', k: 'OTLP :4317', sel: 'HTTP :3200'}],
+            ctrl: ['Tempo 2.6.1', 'local storage'],
+            pod: 'soundwave-tempo',
+            cont: ['tempo', 'OTLP gRPC :4317 \u00b7 HTTP :4318', 'W3C TraceContext end-to-end'],
+            extra: ['collects spans from Go services & audio-worker', 'powers Grafana ServiceMap & trace waterfall']
+        }
+    ];
+
+    const GROUPS = [
+        {
+            x: 40, y: 185, w: 2820, h: 965,
+            l: 'Docker Network: backend-network — Microservices, Data Stores & Messaging',
+            s: 'internal observability ports (:9090) are not published to the host',
+            c: C.steel
+        },
+        {
+            x: 40, y: 1165, w: 2820, h: 215,
+            l: 'Observability Stack — Metrics (Prometheus), Logs (Loki + Promtail), Traces (OpenTelemetry + Tempo) & Grafana',
+            s: 'unified :9090 /metrics + /healthz across all 7 services \u00b7 trace_id & request_id correlation',
+            c: C.green
+        }
+    ];
+
+    const EDGES = [
+        {f: ['client'], t: 'api-gateway', c: 'route', p: [[[240, 140], [240, 230]]], lp: [240, 185], l: 'HTTP :8080'},
+        {f: ['psp'], t: 'payment-service', c: 'route', p: [[[640, 140], [640, 165], [1415, 165], [1415, 792], [1400, 792]]], lp: [1040, 165], l: 'Webhook :8085'},
+
+        {f: ['api-gateway'], t: 'user-service', c: 'grpc', p: [[[380, 395], [380, 470]]], lp: [380, 432], l: 'gRPC :50051'},
+        {f: ['api-gateway'], t: 'catalog-service', c: 'grpc', p: [[[670, 312], [820, 312]]], lp: [745, 312], l: 'gRPC :50052'},
+        {f: ['api-gateway'], t: 'order-service', c: 'grpc', p: [[[670, 345], [725, 345], [725, 552], [820, 552]]], lp: [745, 455], l: 'gRPC :50054'},
+
+        {f: ['order-service'], t: 'catalog-service', c: 'grpc', p: [[[1110, 470], [1110, 395]]], lp: [1110, 432], l: 'gRPC :50052 (prices)'},
+        {f: ['payment-service'], t: 'order-service', c: 'grpc', p: [[[1110, 710], [1110, 635]]], lp: [1110, 672], l: 'gRPC :50054'},
+
+        {f: ['user-service'], t: 'pg-user', c: 'data', p: [[[380, 635], [380, 710]]], lp: [380, 672], l: 'pgx :5432'},
+        {f: ['user-service'], t: 'redis', c: 'data', p: [[[670, 595], [705, 595], [705, 1032], [670, 1032]]], lp: [705, 830], l: 'Redis DB 0'},
+        {f: ['billing-service'], t: 'redis', c: 'data', p: [[[820, 1032], [670, 1032]]], lp: [745, 1032], l: 'Redis DB 1 (FX)'},
+
+        {f: ['catalog-service'], t: 'pg-catalog', c: 'data', p: [[[1400, 312], [1550, 312]]], lp: [1475, 312], l: 'pgx :5432'},
+        {f: ['order-service'], t: 'pg-order', c: 'data', p: [[[1400, 552], [1550, 552]]], lp: [1475, 552], l: 'pgx :5432'},
+        {f: ['payment-service'], t: 'pg-payment', c: 'data', p: [[[1400, 792], [1550, 792]]], lp: [1475, 792], l: 'pgx :5432'},
+        {f: ['billing-service'], t: 'pg-billing', c: 'data', p: [[[1400, 1032], [1550, 1032]]], lp: [1475, 1032], l: 'pgx :5432'},
+
+        {f: ['catalog-service'], t: 'minio', c: 'data', p: [[[1400, 260], [1480, 260], [1480, 205], [2530, 205], [2530, 230]]], lp: [2000, 205], l: 'MinIO S3 :9000'},
+        {f: ['minio'], t: 'rabbitmq', c: 'async', p: [[[2530, 395], [2530, 470]]], lp: [2530, 432], l: 'tracks.raw.uploaded'},
+        {f: ['rabbitmq'], t: 'audio-worker', c: 'async', p: [[[2530, 635], [2530, 710]]], lp: [2530, 672], l: 'track.uploaded / processed'},
+        {f: ['audio-worker'], t: 'minio', c: 'data', p: [[[2820, 792], [2845, 792], [2845, 312], [2820, 312]]], lp: [2845, 552], l: 'raw / mp3 / covers'},
+
+        {f: ['catalog-service', 'order-service', 'payment-service', 'billing-service'], t: 'rabbitmq', c: 'async', bus: 1,
+            p: [[[2185, 552], [2240, 552]], [[1400, 355], [2185, 355], [2185, 552]], [[1400, 595], [2185, 595], [2185, 552]], [[1400, 835], [2185, 835], [2185, 552]], [[1400, 995], [2185, 995], [2185, 552]]],
+            j: [[2185, 552]],
+            lp: [2000, 552], l: 'Saga Commands & Replies (Outbox)'},
+
+        {f: ['grafana'], t: 'prometheus', c: 'obs', p: [[[670, 1272], [820, 1272]]], lp: [745, 1272], l: 'PromQL :9090'},
+        {f: ['grafana'], t: 'loki', c: 'obs', p: [[[670, 1315], [750, 1315], [750, 1372], [1500, 1372], [1500, 1272], [1550, 1272]]], lp: [1150, 1372], l: 'LogQL :3100'},
+        {f: ['grafana'], t: 'tempo', c: 'obs', p: [[[670, 1335], [730, 1335], [730, 1392], [2200, 1392], [2200, 1272], [2240, 1272]]], lp: [1475, 1392], l: 'TraceQL :3200'}
+    ];
+
+    const SCRAPE = ['api-gateway', 'user-service', 'catalog-service', 'order-service', 'payment-service', 'billing-service', 'audio-worker'];
+    const CLS = {route: C.red, sync: C.white, grpc: C.lav, data: C.cyan, async: C.amber, obs: C.green};
+
+    const svg = document.getElementById('map');
+    const defs = E('defs');
+    const gp = E('pattern', {id: 'grid', width: 40, height: 40, patternUnits: 'userSpaceOnUse'});
+    gp.appendChild(E('path', {d: 'M 40 0 L 0 0 0 40', fill: 'none', stroke: 'rgba(140,170,195,.055)', 'stroke-width': 1}));
+    defs.appendChild(gp);
+    Object.keys(CLS).concat(['sel']).forEach(k => {
+        const m = E('marker', {
+            id: 'ar-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5,
+            markerWidth: k === 'sel' ? 5 : 6.5, markerHeight: k === 'sel' ? 5 : 6.5, orient: 'auto-start-reverse'
+        });
+        m.appendChild(E('path', {d: 'M0,0 L10,5 L0,10 z', fill: k === 'sel' ? C.faint : CLS[k]}));
+        defs.appendChild(m);
+    });
+    svg.appendChild(defs);
+    svg.appendChild(E('rect', {x: -60, y: -60, width: 2960, height: 1560, fill: C.bg}));
+    svg.appendChild(E('rect', {x: -60, y: -60, width: 2960, height: 1560, fill: 'url(#grid)'}));
+
+    const gF = E('g');
+    gF.appendChild(E('rect', {x: -40, y: -40, width: 2920, height: 1520, fill: 'none', stroke: C.hair, 'stroke-width': 1.2}));
+    bk(gF, -40, -40, 2920, 1520, C.red, 46);
+    svg.appendChild(gF);
+
+    const gG = E('g'), gE = E('g'), gN = E('g');
+    svg.appendChild(gG);
+    svg.appendChild(gE);
+    svg.appendChild(gN);
+
+    GROUPS.forEach(g => {
+        gG.appendChild(E('rect', {
+            x: g.x, y: g.y, width: g.w, height: g.h,
+            fill: 'rgba(255,255,255,.012)', stroke: g.c, 'stroke-width': 1.1, 'stroke-dasharray': '10 7', opacity: .62
+        }));
+        bk(gG, g.x, g.y, g.w, g.h, g.c, 24);
+        gG.appendChild(T(g.x + 18, g.y + 24, g.l, {s: 13, w: 600, f: g.c, ls: .5, mw: g.w - 36}));
+        gG.appendChild(T(g.x + 18, g.y + 41, g.s, {s: 10, f: C.faint, ls: .3, mw: g.w - 36}));
+    });
+    gG.appendChild(T(A, 26, 'External Entry & Webhooks', {s: 12, w: 600, f: C.faint, ls: .5}));
+
+    NODES.forEach(n => {
+        const col = ACC[n.acc], wash = WASH[n.acc];
+        const g = E('g', {class: 'gnode', 'data-id': n.id});
+        if (n.plain) {
+            g.appendChild(E('rect', {x: n.x, y: n.y, width: n.w, height: n.h, fill: C.plate, stroke: col, 'stroke-width': 1.2, opacity: .96}));
+            bk(g, n.x, n.y, n.w, n.h, col, 13, 'bk');
+            g.appendChild(T(n.x + 16, n.y + 28, n.title, {s: 13, w: 600, f: col, ls: .4, mw: n.w - 32}));
+            g.appendChild(E('path', {d: 'M ' + (n.x + 16) + ' ' + (n.y + 37) + ' H ' + (n.x + n.w - 16), stroke: col, 'stroke-width': .7, opacity: .45}));
+            n.lines.forEach((l, i) => g.appendChild(T(n.x + 16, n.y + 57 + i * 18, l, {s: 10.5, f: C.dim, mw: n.w - 32})));
+            gN.appendChild(g);
+            return;
+        }
+        const X = n.x, Y = n.y, BX = X + PW + GX;
+        const plates = n.svcs.length === 2 ? [Y, Y + CH - PH] : [Y + 44];
+        plates.forEach((py, i) => {
+            const s = n.svcs[i];
+            g.appendChild(E('rect', {x: X, y: py, width: PW, height: PH, fill: wash, stroke: col, 'stroke-width': 1.3}));
+            bk(g, X, py, PW, PH, col, 9, 'bk');
+            g.appendChild(E('rect', {x: X + 12, y: py + 9, width: 5, height: 8, fill: col}));
+            g.appendChild(T(X + 23, py + 17, 'Endpoint', {s: 9, w: 600, f: col, ls: .6}));
+            if (s.m) g.appendChild(T(X + PW - 12, py + 17, '\u25c9 :9090', {s: 8, f: C.green, a: 'end'}));
+            g.appendChild(T(X + 12, py + 35, s.n, {s: 12, w: 600, f: col, mw: PW - 24}));
+            g.appendChild(T(X + 12, py + 51, s.k, {s: 9.5, f: C.dim, mw: PW - 24}));
+            g.appendChild(T(X + 12, py + 66, s.sel, {s: 8.5, f: C.faint, mw: PW - 24}));
+            const cy = py + PH / 2;
+            g.appendChild(E('path', {
+                d: 'M ' + (X + PW + 3) + ' ' + cy + ' L ' + (BX - 3) + ' ' + cy,
+                stroke: C.faint, 'stroke-width': 1, 'stroke-dasharray': '3 3', 'marker-end': 'url(#ar-sel)'
+            }));
+        });
+        g.appendChild(E('rect', {x: BX, y: Y, width: BW, height: CH, fill: C.block, stroke: col, 'stroke-width': 1.3, opacity: .97}));
+        bk(g, BX, Y, BW, CH, col, 11, 'bk');
+        g.appendChild(T(BX + BW - 12, Y + 20, n.ctrl[1], {s: 10, f: C.dim, a: 'end'}));
+        g.appendChild(T(BX + 12, Y + 20, n.ctrl[0], {s: 11.5, w: 600, f: col, ls: .3, mw: BW - 24 - 14 - wpx(n.ctrl[1], 10)}));
+        const p = {x: BX + 10, y: Y + 32, w: BW - 20, h: 122};
+        g.appendChild(E('rect', {x: p.x, y: p.y, width: p.w, height: p.h, fill: C.pod, stroke: C.hair, 'stroke-width': 1}));
+        bk(g, p.x, p.y, p.w, p.h, C.hair, 8);
+        const k = {x: p.x + 9, y: p.y + 10, w: p.w - 18, h: 64};
+        g.appendChild(E('rect', {x: k.x, y: k.y, width: k.w, height: k.h, fill: wash, stroke: col, 'stroke-width': .9}));
+        g.appendChild(T(k.x + 10, k.y + 18, n.cont[0], {s: 11, w: 600, f: col, ls: .2, mw: k.w - 20}));
+        g.appendChild(T(k.x + 10, k.y + 36, n.cont[1], {s: 9.5, f: C.dim, mw: k.w - 20}));
+        g.appendChild(T(k.x + 10, k.y + 52, n.cont[2], {s: 9.5, f: C.dim, mw: k.w - 20}));
+        n.extra.forEach((e, i) => g.appendChild(T(p.x + 10, k.y + k.h + 18 + i * 16, e, {s: 9.5, f: C.faint, mw: p.w - 20})));
+        gN.appendChild(g);
+    });
+
+    EDGES.forEach(e => {
+        const col = CLS[e.c];
+        const g = E('g', {class: 'edge', 'data-f': e.f.join(' '), 'data-t': e.t});
+        e.p.forEach((pts, i) => {
+            const d = 'M ' + pts.map(q => q[0] + ' ' + q[1]).join(' L ');
+            const head = !e.bus || i === 0;
+            g.appendChild(E('path', {d, fill: 'none', stroke: col, 'stroke-width': 5, opacity: .09, 'stroke-linejoin': 'round'}));
+            g.appendChild(E('path', {
+                d, fill: 'none', stroke: col, 'stroke-width': 1.5, 'stroke-linejoin': 'round',
+                'stroke-dasharray': e.dash ? '7 5' : null, 'marker-end': head ? 'url(#ar-' + e.c + ')' : null, opacity: .95
+            }));
+        });
+        (e.j || []).forEach(q => g.appendChild(E('circle', {cx: q[0], cy: q[1], r: 3.2, fill: col})));
+        const w = wpx(e.l, 9.6) + 16;
+        g.appendChild(E('rect', {class: 'lbl', x: e.lp[0] - w / 2, y: e.lp[1] - 10, width: w, height: 20, fill: C.bg, stroke: col, 'stroke-width': .7, opacity: .95}));
+        g.appendChild(T(e.lp[0], e.lp[1] + 4, e.l, {s: 9.6, f: col, a: 'middle'}));
+        gE.appendChild(g);
+    });
+
+    gN.addEventListener('mouseover', ev => {
+        const g = ev.target.closest('.gnode');
+        if (g) iso(g.dataset.id);
+    });
+    gN.addEventListener('mouseout', ev => {
+        if (ev.target.closest('.gnode')) iso(null);
+    });
+
+    function iso(id) {
+        if (!id) {
+            svg.classList.remove('iso');
+            gN.querySelectorAll('.gnode').forEach(n => n.classList.remove('on', 'sel'));
+            gE.querySelectorAll('.edge').forEach(n => n.classList.remove('on'));
+            return;
+        }
+        const s = new Set([id]);
+        EDGES.forEach(e => {
+            if (e.f.includes(id)) s.add(e.t);
+            if (e.t === id) e.f.forEach(x => s.add(x));
+        });
+        if (id === 'prometheus' || id === 'tempo' || id === 'loki') SCRAPE.forEach(x => s.add(x));
+        if (SCRAPE.includes(id)) { s.add('prometheus'); s.add('tempo'); s.add('loki'); }
+        svg.classList.add('iso');
+        gN.querySelectorAll('.gnode').forEach(n => {
+            n.classList.toggle('on', s.has(n.dataset.id));
+            n.classList.toggle('sel', n.dataset.id === id);
+        });
+        gE.querySelectorAll('.edge').forEach(n => n.classList.toggle('on', n.dataset.f.split(' ').includes(id) || n.dataset.t === id));
+    }
+
+    const BASE = {x: -60, y: -60, w: 2960, h: 1560};
+    let v = Object.assign({}, BASE);
+
+    function setV() {
+        svg.setAttribute('viewBox', v.x + ' ' + v.y + ' ' + v.w + ' ' + v.h);
+    }
+
+    function toUser(cx, cy) {
+        const r = svg.getBoundingClientRect(), sc = Math.min(r.width / v.w, r.height / v.h);
+        return {x: v.x + (cx - r.left - (r.width - v.w * sc) / 2) / sc, y: v.y + (cy - r.top - (r.height - v.h * sc) / 2) / sc};
+    }
+
+    svg.addEventListener('wheel', e => {
+        e.preventDefault();
+        const p = toUser(e.clientX, e.clientY), f = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+        const nw = Math.max(BASE.w / 10, Math.min(BASE.w * 1.6, v.w * f)), k = nw / v.w;
+        v = {x: p.x - (p.x - v.x) * k, y: p.y - (p.y - v.y) * k, w: nw, h: v.h * k};
+        setV();
+    }, {passive: false});
+    let drag = null;
+    svg.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        drag = {x: e.clientX, y: e.clientY, vx: v.x, vy: v.y};
+        svg.classList.add('drag');
+        svg.setPointerCapture(e.pointerId);
+    });
+    svg.addEventListener('pointermove', e => {
+        if (!drag) return;
+        const r = svg.getBoundingClientRect(), sc = Math.min(r.width / v.w, r.height / v.h);
+        v.x = drag.vx - (e.clientX - drag.x) / sc;
+        v.y = drag.vy - (e.clientY - drag.y) / sc;
+        setV();
+    });
+    ['pointerup', 'pointercancel'].forEach(t => svg.addEventListener(t, () => {
+        drag = null;
+        svg.classList.remove('drag');
+    }));
+    svg.addEventListener('dblclick', e => {
+        e.preventDefault();
+        v = Object.assign({}, BASE);
+        setV();
+    });
+    svg.addEventListener('selectstart', e => e.preventDefault());
+</script>
+</body>
+</html>
