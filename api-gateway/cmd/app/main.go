@@ -18,12 +18,15 @@ import (
 	artistUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/artist"
 	orderUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/order"
 	trackUsecase "github.com/Lama189/soundwave-platform/api-gateway/internal/usecase/track"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"google.golang.org/grpc/connectivity"
 )
 
 func main() {
 	cfg := config.MustLoad()
 
-	log := logger.New(cfg.Env)
+	log := logger.NewWithConfig(cfg.Log.Level, cfg.Log.Format, "api-gateway")
+	slog.SetDefault(log)
 	log.Info(
 		"starting API Gateway",
 		slog.String("env", cfg.Env),
@@ -101,7 +104,7 @@ func main() {
 	)
 	orderHandler := deliveryHttp.NewOrderHandler(createOrderUseCase)
 
-	router := deliveryHttp.NewRouter(userHandler, artistHandler, trackHandler, albumHandler, playlistHandler, orderHandler, jwtValidator)
+	router := deliveryHttp.NewRouter(userHandler, artistHandler, trackHandler, albumHandler, playlistHandler, orderHandler, jwtValidator, log.With("component", "http"))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTP.Port,
@@ -111,10 +114,45 @@ func main() {
 		IdleTimeout:  cfg.HTTP.IdleTimeout,
 	}
 
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", promhttp.Handler())
+	metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		deps := map[string]connectivity.State{
+			"user-service":    userConn.GetState(),
+			"catalog-service": catalogConn.GetState(),
+			"order-service":   orderConn.GetState(),
+		}
+		for name, state := range deps {
+			if state == connectivity.Shutdown || state == connectivity.TransientFailure {
+				log.WarnContext(r.Context(), "healthz check failed", slog.String("dependency", name), slog.String("state", state.String()))
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"status":"unhealthy","dependency":"` + name + `"}`))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	metricsSrv := &http.Server{
+		Addr:              cfg.Metrics.Port,
+		Handler:           metricsMux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
 	go func() {
 		log.Info("HTTP server listening", slog.String("addr", cfg.HTTP.Port))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("HTTP server failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+	}()
+
+	go func() {
+		log.Info("starting HTTP observability server", slog.String("addr", cfg.Metrics.Port))
+		if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("observability HTTP server failed", slog.String("error", err.Error()))
 			os.Exit(1)
 		}
 	}()
@@ -130,6 +168,9 @@ func main() {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("HTTP server forced to shutdown", slog.String("error", err.Error()))
+	}
+	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
+		log.Error("observability HTTP server forced to shutdown", slog.String("error", err.Error()))
 	}
 
 	if err := clientMgr.Close(); err != nil {

@@ -11,8 +11,19 @@ import (
 type Config struct {
 	Env      string `env:"ENV" env-default:"local"`
 	HTTP     HTTPConfig
+	Metrics  MetricsConfig
+	Log      LogConfig
 	JWT      JWTConfig
 	Services ServicesConfig
+}
+
+type MetricsConfig struct {
+	Port string `env:"METRICS_PORT" env-default:":9090"`
+}
+
+type LogConfig struct {
+	Level  string `env:"LOG_LEVEL" env-default:"info"`
+	Format string `env:"LOG_FORMAT" env-default:"json"`
 }
 
 type HTTPConfig struct {

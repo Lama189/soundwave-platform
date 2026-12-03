@@ -26,6 +26,6 @@ COPY --from=builder /app/bin/api-gateway .
 
 USER appuser
 
-EXPOSE 8080
+EXPOSE 8080 9090
 
 CMD ["./api-gateway"]
