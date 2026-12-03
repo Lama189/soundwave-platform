@@ -20,6 +20,8 @@ class Settings(BaseSettings):
 
     temp_dir: Path = Path("/tmp/soundwave-audio-worker")
     log_level: str = "INFO"
+    log_format: str = "json"
+    metrics_port: int = 9090
 
     audio_bitrate_kbps: int = 320
     audio_sample_rate_hz: int = 44100

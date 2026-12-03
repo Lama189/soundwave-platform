@@ -7,6 +7,7 @@ from aio_pika.abc import AbstractChannel, AbstractConnection, AbstractIncomingMe
 from audio_worker.config import settings
 from audio_worker.domain.exceptions import AudioWorkerError, InvalidAudioFormatError
 from audio_worker.domain.models import ProcessingFailure, TrackUploadEvent
+from audio_worker.metrics import audio_worker_tasks_in_progress, audio_worker_tasks_total
 from audio_worker.service.interfaces import EventPublisher
 from audio_worker.service.processor import AudioProcessor
 
@@ -58,19 +59,23 @@ class AudioWorkerConsumer:
                 raw_key=raw_key,
             )
         except Exception as exc:  # noqa: BLE001
+            audio_worker_tasks_total.labels(status="parse_error").inc()
             logger.error("Failed to parse message JSON: %s, body: %s", exc, message.body)
             await message.ack()
             return
 
         logger.info("[%s] Received audio processing task", track_id)
+        audio_worker_tasks_in_progress.inc()
 
         try:
             result = await self._processor.process(event)
             await self._publisher.publish_processed(result)
             await message.ack()
+            audio_worker_tasks_total.labels(status="success").inc()
             logger.info("[%s] Task successfully completed and acknowledged", track_id)
 
         except InvalidAudioFormatError as exc:
+            audio_worker_tasks_total.labels(status="invalid_format").inc()
             logger.warning("[%s] File is corrupted or has an invalid format: %s", track_id, exc)
             await self._publisher.publish_failed(
                 ProcessingFailure(track_id=track_id, error_message=str(exc))
@@ -78,12 +83,17 @@ class AudioWorkerConsumer:
             await message.ack()
 
         except AudioWorkerError as exc:
+            audio_worker_tasks_total.labels(status="domain_error").inc()
             logger.error("[%s] Domain error while processing track: %s", track_id, exc)
             await message.nack(requeue=True)
 
         except Exception:
+            audio_worker_tasks_total.labels(status="unexpected_error").inc()
             logger.exception("[%s] Unexpected system error", track_id)
             await message.nack(requeue=True)
+
+        finally:
+            audio_worker_tasks_in_progress.dec()
 
     async def close(self) -> None:
         if self._channel is not None and not self._channel.is_closed:

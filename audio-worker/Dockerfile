@@ -27,4 +27,6 @@ RUN uv sync --frozen --no-dev
 # Put virtualenv binaries in PATH
 ENV PATH="/app/.venv/bin:$PATH"
 
+EXPOSE 9090
+
 CMD ["python", "-m", "audio_worker"]
