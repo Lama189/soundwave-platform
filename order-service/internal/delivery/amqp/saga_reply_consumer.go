@@ -18,13 +18,13 @@ const (
 	SagaRepliesQueue    = "order-saga-replies"
 	SagaRepliesTopicKey = "saga.reply.#"
 
-	RoutingKeyCatalogGranted      = "saga.reply.catalog.entitlements_granted"
-	RoutingKeyCatalogGrantFailed  = "saga.reply.catalog.entitlements_grant_failed"
-	RoutingKeyCatalogRevoked      = "saga.reply.catalog.entitlements_revoked"
+	RoutingKeyCatalogGranted      = "saga.reply.catalog.granted"
+	RoutingKeyCatalogGrantFailed  = "saga.reply.catalog.failed"
+	RoutingKeyCatalogRevoked      = "saga.reply.catalog.revoked"
 	RoutingKeyBillingSettled      = "saga.reply.billing.settled"
 	RoutingKeyBillingFailed       = "saga.reply.billing.failed"
 	RoutingKeyPaymentRefunded     = "saga.reply.payment.refunded"
-	RoutingKeyPaymentRefundFailed = "saga.reply.payment.refund_failed"
+	RoutingKeyPaymentRefundFailed = "saga.reply.payment.failed"
 )
 
 type SagaReplyConsumer struct {
