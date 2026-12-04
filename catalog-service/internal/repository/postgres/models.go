@@ -189,6 +189,7 @@ type EventModel struct {
 	AggregateID   uuid.UUID
 	EventType     string
 	Payload       []byte
+	TraceContext  []byte
 	CreatedAt     time.Time
 	ProcessedAt   *time.Time
 	LockedUntil   *time.Time
@@ -198,7 +199,7 @@ type EventModel struct {
 }
 
 func (m *EventModel) toDomain() *domain.Event {
-	return domain.RestoreEvent(
+	e := domain.RestoreEvent(
 		m.ID,
 		domain.AggregateType(m.AggregateType),
 		m.AggregateID,
@@ -207,4 +208,6 @@ func (m *EventModel) toDomain() *domain.Event {
 		m.CreatedAt,
 		m.ProcessedAt,
 	)
+	e.TraceContext = m.TraceContext
+	return e
 }

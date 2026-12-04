@@ -51,6 +51,7 @@ type Event struct {
 	AggregateID   uuid.UUID
 	EventType     EventType
 	Payload       []byte
+	TraceContext  []byte
 	CreatedAt     time.Time
 	ProcessedAt   *time.Time
 }

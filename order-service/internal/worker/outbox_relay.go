@@ -161,13 +161,14 @@ func (r *OutboxRelay) processBatch(ctx context.Context, ch *amqp.Channel) {
 		routingKey := string(event.EventType)
 		exchange := selectExchange(event.EventType)
 
-		pubCtx, span := otel.Tracer("order-service").Start(ctx, "amqp.publish "+routingKey)
+		parentCtx := tracing.UnmarshalTraceContext(ctx, event.TraceContext)
+		pubCtx, span := otel.Tracer("order-service").Start(parentCtx, "amqp.publish "+routingKey)
 		msg.Headers = amqp.Table(tracing.InjectAMQPHeaders(pubCtx, nil))
 
 		err := ch.PublishWithContext(pubCtx, exchange, routingKey, false, false, msg)
 		span.End()
 		if err != nil {
-			r.logger.Error("failed to publish order outbox event to rabbitmq",
+			r.logger.ErrorContext(pubCtx, "failed to publish order outbox event to rabbitmq",
 				slog.String("event_id", event.ID.String()),
 				slog.String("event_type", routingKey),
 				slog.String("error", err.Error()),

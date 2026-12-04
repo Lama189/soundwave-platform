@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     aggregate_id UUID NOT NULL,
     event_type VARCHAR(64) NOT NULL,
     payload JSONB NOT NULL,
+    trace_context JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     processed_at TIMESTAMPTZ,
     locked_until TIMESTAMPTZ,

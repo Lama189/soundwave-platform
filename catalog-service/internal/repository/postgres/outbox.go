@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Lama189/soundwave-platform/catalog-service/internal/domain"
+	"github.com/Lama189/soundwave-platform/pkg/tracing"
 )
 
 type OutboxRepository struct {
@@ -21,9 +22,9 @@ func NewOutboxRepository(db DB) *OutboxRepository {
 func (r *OutboxRepository) Record(ctx context.Context, event *domain.Event) error {
 	const query = `
 		INSERT INTO outbox_events (
-			id, aggregate_type, aggregate_id, event_type, payload, created_at
+			id, aggregate_type, aggregate_id, event_type, payload, trace_context, created_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6);
+		VALUES ($1, $2, $3, $4, $5, $6, $7);
 	`
 
 	if event.ID == uuid.Nil {
@@ -31,6 +32,9 @@ func (r *OutboxRepository) Record(ctx context.Context, event *domain.Event) erro
 	}
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
+	}
+	if len(event.TraceContext) == 0 {
+		event.TraceContext = tracing.MarshalTraceContext(ctx)
 	}
 
 	_, err := r.db.Exec(
@@ -41,6 +45,7 @@ func (r *OutboxRepository) Record(ctx context.Context, event *domain.Event) erro
 		event.AggregateID,
 		string(event.EventType),
 		event.Payload,
+		event.TraceContext,
 		event.CreatedAt,
 	)
 	if err != nil {
@@ -73,6 +78,7 @@ func (r *OutboxRepository) ClaimUnprocessed(ctx context.Context, limit int, lock
 			outbox_events.aggregate_id, 
 			outbox_events.event_type, 
 			outbox_events.payload, 
+			outbox_events.trace_context, 
 			outbox_events.created_at, 
 			outbox_events.processed_at;
 	`
@@ -95,6 +101,7 @@ func (r *OutboxRepository) ClaimUnprocessed(ctx context.Context, limit int, lock
 			&m.AggregateID,
 			&m.EventType,
 			&m.Payload,
+			&m.TraceContext,
 			&m.CreatedAt,
 			&m.ProcessedAt,
 		); err != nil {
@@ -113,7 +120,7 @@ func (r *OutboxRepository) ClaimUnprocessed(ctx context.Context, limit int, lock
 
 func (r *OutboxRepository) FetchUnprocessed(ctx context.Context, limit int) ([]*domain.Event, error) {
 	const query = `
-		SELECT id, aggregate_type, aggregate_id, event_type, payload, created_at, processed_at
+		SELECT id, aggregate_type, aggregate_id, event_type, payload, trace_context, created_at, processed_at
 		FROM outbox_events
 		WHERE processed_at IS NULL
 		ORDER BY created_at ASC
@@ -135,6 +142,7 @@ func (r *OutboxRepository) FetchUnprocessed(ctx context.Context, limit int) ([]*
 			&m.AggregateID,
 			&m.EventType,
 			&m.Payload,
+			&m.TraceContext,
 			&m.CreatedAt,
 			&m.ProcessedAt,
 		); err != nil {
@@ -246,6 +254,7 @@ func (r *OutboxRepository) FetchAndClaim(ctx context.Context, limit int) ([]*dom
 			&m.AggregateID,
 			&m.EventType,
 			&m.Payload,
+			&m.TraceContext,
 			&m.CreatedAt,
 			&m.ProcessedAt,
 		); err != nil {
