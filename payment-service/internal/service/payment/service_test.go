@@ -30,6 +30,7 @@ func (m *mockUnitOfWork) Payments() uow.PaymentRepository { return m.paymentRepo
 func (m *mockUnitOfWork) ProviderTransactions() uow.ProviderTransactionRepository {
 	return nil
 }
+func (m *mockUnitOfWork) FiscalTasks() uow.FiscalTaskRepository     { return nil }
 func (m *mockUnitOfWork) WebhookEvents() uow.WebhookEventRepository { return nil }
 func (m *mockUnitOfWork) Outbox() uow.OutboxRepository              { return m.outboxRepo }
 func (m *mockUnitOfWork) ProcessedCommands() uow.ProcessedCommandRepository {
@@ -52,6 +53,9 @@ func (m *mockPaymentRepo) GetByExternalID(ctx context.Context, externalID string
 	return nil, nil
 }
 func (m *mockPaymentRepo) GetByExternalIDForUpdate(ctx context.Context, externalID string) (*domain.Payment, error) {
+	return nil, nil
+}
+func (m *mockPaymentRepo) GetByProviderAndExternalIDForUpdate(ctx context.Context, provider domain.PaymentProvider, externalID string) (*domain.Payment, error) {
 	return nil, nil
 }
 func (m *mockPaymentRepo) GetByIdempotencyKey(ctx context.Context, key string) (*domain.Payment, error) {
@@ -266,9 +270,16 @@ func TestProcessRefundCommand_IdempotencyFastPath(t *testing.T) {
 }
 
 func TestProcessRefundCommand_PaymentNotFound(t *testing.T) {
+	var capturedEvent *domain.Event
 	paymentRepo := &mockPaymentRepo{
 		getByOrderIDFn: func(ctx context.Context, oid uuid.UUID) (*domain.Payment, error) {
 			return nil, domain.ErrNotFound
+		},
+	}
+	outboxRepo := &mockOutboxRepo{
+		recordFn: func(ctx context.Context, event *domain.Event) error {
+			capturedEvent = event
+			return nil
 		},
 	}
 	inboxRepo := &mockInboxRepo{
@@ -279,6 +290,7 @@ func TestProcessRefundCommand_PaymentNotFound(t *testing.T) {
 
 	uowWork := &mockUnitOfWork{
 		paymentRepo:           paymentRepo,
+		outboxRepo:            outboxRepo,
 		processedCommandsRepo: inboxRepo,
 	}
 	uowMgr := &mockUoWManager{work: uowWork}
@@ -291,8 +303,18 @@ func TestProcessRefundCommand_PaymentNotFound(t *testing.T) {
 		OrderID:   uuid.New(),
 	}
 
-	if err := svc.ProcessRefundCommand(context.Background(), input); err == nil {
-		t.Fatal("expected error when payment not found")
+	if err := svc.ProcessRefundCommand(context.Background(), input); err != nil {
+		t.Fatalf("expected nil error with saga failure reply, got %v", err)
+	}
+	if capturedEvent == nil || capturedEvent.EventType != domain.EventTypeSagaReplyPaymentFailed {
+		t.Fatalf("expected EventTypeSagaReplyPaymentFailed, got %+v", capturedEvent)
+	}
+	var payload domain.PaymentSagaReplyPayload
+	if err := json.Unmarshal(capturedEvent.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload.Success {
+		t.Error("expected payload.Success == false")
 	}
 }
 

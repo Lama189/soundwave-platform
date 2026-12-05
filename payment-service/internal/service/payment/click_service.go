@@ -86,33 +86,22 @@ func (s *Service) HandleClickPrepare(ctx context.Context, req ClickFormRequest) 
 			return nil
 		}
 
-		p, err := u.Payments().GetByOrderIDForUpdate(ctx, orderID)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		busy, err := u.ProviderTransactions().HasAnyActiveTransaction(ctx, orderID, nowMs()-domain.PaymeTimeoutMs)
+		if err != nil {
 			return err
 		}
-		if p != nil && p.Status == domain.PaymentStatusSucceeded {
-			clickErr = domain.ClickErrAlreadyPaid
+		if busy {
+			clickErr = domain.ClickErrBadRequest
 			return nil
 		}
 
-		if p == nil {
-			p, err = domain.NewPayment(order.ID, order.BuyerUserID, order.TotalAmount, order.Currency, domain.PaymentProviderClick, "click:"+req.ClickTransID)
-			if err != nil {
-				return err
+		p, err := s.resolveOrCreatePaymentForProvider(ctx, u, order, domain.PaymentProviderClick, req.ClickTransID)
+		if err != nil {
+			if errors.Is(err, domain.ErrOrderAlreadyPaid) {
+				clickErr = domain.ClickErrAlreadyPaid
+				return nil
 			}
-			if err := p.MarkProcessing(req.ClickTransID, ""); err != nil {
-				return err
-			}
-			if err := u.Payments().Create(ctx, p); err != nil {
-				return err
-			}
-		} else if p.Status == domain.PaymentStatusPending {
-			if err := p.MarkProcessing(req.ClickTransID, ""); err != nil {
-				return err
-			}
-			if err := u.Payments().Update(ctx, p); err != nil {
-				return err
-			}
+			return err
 		}
 
 		tx := domain.NewProviderTransaction(p.ID, order.ID, domain.PaymentProviderClick, req.ClickTransID, amountTiyin, domain.ClickStatePrepared, nowMs())
@@ -158,8 +147,6 @@ func (s *Service) HandleClickComplete(ctx context.Context, req ClickFormRequest)
 	}
 
 	var confirmID string
-	var fiscalTxID *uuid.UUID
-	var orderIDForFiscal uuid.UUID
 	respErr := domain.ClickSuccess
 
 	err = s.uow.Do(ctx, func(u uow.UnitOfWork) error {
@@ -231,6 +218,11 @@ func (s *Service) HandleClickComplete(ctx context.Context, req ClickFormRequest)
 			return nil
 		}
 
+		if p != nil && p.Status == domain.PaymentStatusSucceeded {
+			respErr = domain.ClickErrAlreadyPaid
+			return nil
+		}
+
 		tx.State = domain.ClickStatePaid
 		tx.PerformTimeMs = nowMs()
 		tx.UpdatedAt = time.Now().UTC()
@@ -239,7 +231,7 @@ func (s *Service) HandleClickComplete(ctx context.Context, req ClickFormRequest)
 		}
 		confirmID = tx.ID.String()
 
-		if p != nil && p.Status != domain.PaymentStatusSucceeded {
+		if p != nil {
 			if err := p.MarkSucceeded(tx.ExternalID); err != nil {
 				return err
 			}
@@ -267,8 +259,16 @@ func (s *Service) HandleClickComplete(ctx context.Context, req ClickFormRequest)
 			if err := u.Outbox().Record(ctx, outboxEvent); err != nil {
 				return err
 			}
-			fiscalTxID = &tx.ID
-			orderIDForFiscal = p.OrderID
+
+			if s.clickFiscal != nil && s.clickFiscal.IsEnabled() {
+				task, err := domain.NewFiscalTask(tx.ID, p.OrderID, domain.PaymentProviderClick, 5)
+				if err != nil {
+					return err
+				}
+				if err := u.FiscalTasks().Enqueue(ctx, task); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -276,20 +276,6 @@ func (s *Service) HandleClickComplete(ctx context.Context, req ClickFormRequest)
 		errOut = err
 		s.logger.ErrorContext(ctx, "click complete failed", slog.Any("error", err))
 		return clickReply(req, domain.ClickErrUpdateFailed, "", "")
-	}
-
-	if fiscalTxID != nil && s.clickFiscal != nil {
-		var items []click.FiscalItem
-		if order, err := s.orderClient.GetOrder(ctx, grpcclient.GetOrderRequest{OrderID: orderIDForFiscal}); err == nil && order != nil {
-			for _, it := range order.Items {
-				items = append(items, click.FiscalItem{
-					Name:       it.ItemType,
-					PriceTiyin: it.Price,
-					Quantity:   1,
-				})
-			}
-		}
-		s.clickFiscal.SendReceiptAsync(*fiscalTxID, items)
 	}
 
 	return clickReply(req, respErr, "", confirmID)

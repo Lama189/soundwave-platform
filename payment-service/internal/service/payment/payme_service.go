@@ -124,7 +124,7 @@ func (s *Service) paymeCheckPerform(ctx context.Context, params map[string]any) 
 			return &domain.PaymeError{Code: domain.PaymeErrOrderPaid, Data: s.paymeAccountField()}
 		}
 
-		busy, err := u.ProviderTransactions().HasActiveTransaction(ctx, orderID, domain.PaymentProviderPayme, nowMs()-domain.PaymeTimeoutMs)
+		busy, err := u.ProviderTransactions().HasAnyActiveTransaction(ctx, orderID, nowMs()-domain.PaymeTimeoutMs)
 		if err != nil {
 			return err
 		}
@@ -176,6 +176,9 @@ func (s *Service) paymeCreate(ctx context.Context, params map[string]any) (map[s
 				if err := u.ProviderTransactions().Update(ctx, existing); err != nil {
 					return err
 				}
+				if err := cancelPaymentIfMatchesTx(ctx, u, existing); err != nil {
+					return err
+				}
 				expiredTx = true
 				return nil
 			}
@@ -190,15 +193,7 @@ func (s *Service) paymeCreate(ctx context.Context, params map[string]any) (map[s
 			return nil
 		}
 
-		p, err := u.Payments().GetByOrderIDForUpdate(ctx, orderID)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return err
-		}
-		if p != nil && p.Status == domain.PaymentStatusSucceeded {
-			return &domain.PaymeError{Code: domain.PaymeErrOrderPaid, Data: s.paymeAccountField()}
-		}
-
-		busy, err := u.ProviderTransactions().HasActiveTransaction(ctx, orderID, domain.PaymentProviderPayme, nowMs()-domain.PaymeTimeoutMs)
+		busy, err := u.ProviderTransactions().HasAnyActiveTransaction(ctx, orderID, nowMs()-domain.PaymeTimeoutMs)
 		if err != nil {
 			return err
 		}
@@ -206,24 +201,12 @@ func (s *Service) paymeCreate(ctx context.Context, params map[string]any) (map[s
 			return &domain.PaymeError{Code: domain.PaymeErrOrderBusy, Data: s.paymeAccountField()}
 		}
 
-		if p == nil {
-			p, err = domain.NewPayment(order.ID, order.BuyerUserID, order.TotalAmount, order.Currency, domain.PaymentProviderPayme, "payme:"+paymeID)
-			if err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
+		p, err := s.resolveOrCreatePaymentForProvider(ctx, u, order, domain.PaymentProviderPayme, paymeID)
+		if err != nil {
+			if errors.Is(err, domain.ErrOrderAlreadyPaid) {
+				return &domain.PaymeError{Code: domain.PaymeErrOrderPaid, Data: s.paymeAccountField()}
 			}
-			if err := p.MarkProcessing(paymeID, ""); err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
-			}
-			if err := u.Payments().Create(ctx, p); err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
-			}
-		} else if p.Status == domain.PaymentStatusPending {
-			if err := p.MarkProcessing(paymeID, ""); err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
-			}
-			if err := u.Payments().Update(ctx, p); err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
-			}
+			return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
 		}
 
 		tx := domain.NewProviderTransaction(p.ID, order.ID, domain.PaymentProviderPayme, paymeID, amount, domain.PaymeStateCreated, nowMs())
@@ -271,6 +254,9 @@ func (s *Service) paymePerform(ctx context.Context, params map[string]any) (map[
 			if err := u.ProviderTransactions().Update(ctx, tx); err != nil {
 				return err
 			}
+			if err := cancelPaymentIfMatchesTx(ctx, u, tx); err != nil {
+				return err
+			}
 			expired = true
 			return nil
 		}
@@ -293,41 +279,42 @@ func (s *Service) paymePerform(ctx context.Context, params map[string]any) (map[
 		if p == nil || p.Status == domain.PaymentStatusCancelled || p.Status == domain.PaymentStatusFailed {
 			return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
 		}
+		if p.Status == domain.PaymentStatusSucceeded {
+			return &domain.PaymeError{Code: domain.PaymeErrOrderPaid, Data: s.paymeAccountField()}
+		}
 
 		tx.MarkPaymePerformed(nowMs())
 		if err := u.ProviderTransactions().Update(ctx, tx); err != nil {
 			return err
 		}
 
-		if p.Status != domain.PaymentStatusSucceeded {
-			if err := p.MarkSucceeded(tx.ExternalID); err != nil {
-				return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
-			}
-			if err := u.Payments().Update(ctx, p); err != nil {
-				return err
-			}
+		if err := p.MarkSucceeded(tx.ExternalID); err != nil {
+			return &domain.PaymeError{Code: domain.PaymeErrCannotPerform}
+		}
+		if err := u.Payments().Update(ctx, p); err != nil {
+			return err
+		}
 
-			outboxEvent, err := domain.NewEvent(
-				domain.AggregateTypePayment,
-				p.ID,
-				domain.EventTypePaymentSucceeded,
-				domain.PaymentSucceededPayload{
-					PaymentID:      p.ID,
-					OrderID:        p.OrderID,
-					PayerUserID:    p.PayerUserID,
-					Amount:         p.Amount,
-					Currency:       p.Currency,
-					Provider:       p.Provider,
-					ExternalID:     p.ExternalID,
-					IdempotencyKey: p.IdempotencyKey,
-				},
-			)
-			if err != nil {
-				return err
-			}
-			if err := u.Outbox().Record(ctx, outboxEvent); err != nil {
-				return err
-			}
+		outboxEvent, err := domain.NewEvent(
+			domain.AggregateTypePayment,
+			p.ID,
+			domain.EventTypePaymentSucceeded,
+			domain.PaymentSucceededPayload{
+				PaymentID:      p.ID,
+				OrderID:        p.OrderID,
+				PayerUserID:    p.PayerUserID,
+				Amount:         p.Amount,
+				Currency:       p.Currency,
+				Provider:       p.Provider,
+				ExternalID:     p.ExternalID,
+				IdempotencyKey: p.IdempotencyKey,
+			},
+		)
+		if err != nil {
+			return err
+		}
+		if err := u.Outbox().Record(ctx, outboxEvent); err != nil {
+			return err
 		}
 
 		result = map[string]any{
@@ -652,4 +639,20 @@ func nowMs() int64 {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func cancelPaymentIfMatchesTx(ctx context.Context, u uow.UnitOfWork, tx *domain.ProviderTransaction) error {
+	p, err := u.Payments().GetByIDForUpdate(ctx, tx.PaymentID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if p != nil && (p.Status == domain.PaymentStatusPending || p.Status == domain.PaymentStatusProcessing) && p.ExternalID == tx.ExternalID {
+		if err := p.MarkCancelled(); err == nil {
+			return u.Payments().Update(ctx, p)
+		}
+	}
+	return nil
 }

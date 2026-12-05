@@ -3,9 +3,13 @@ package amqp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
+	"time"
 
+	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/pkg/tracing"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
@@ -24,6 +28,7 @@ type OrderCommandConsumer struct {
 	conn           *amqp.Connection
 	paymentService PaymentService
 	logger         *slog.Logger
+	wg             sync.WaitGroup
 }
 
 func NewOrderCommandConsumer(conn *amqp.Connection, paymentService PaymentService, logger *slog.Logger) *OrderCommandConsumer {
@@ -85,8 +90,14 @@ func (c *OrderCommandConsumer) Start(ctx context.Context) error {
 
 	c.logger.Info("started payment saga command consumer", slog.String("queue", q.Name))
 
+	c.wg.Add(1)
 	go func() {
-		defer ch.Close()
+		defer c.wg.Done()
+		defer func() {
+			if ch != nil {
+				_ = ch.Close()
+			}
+		}()
 
 		for {
 			select {
@@ -95,8 +106,36 @@ func (c *OrderCommandConsumer) Start(ctx context.Context) error {
 				return
 			case msg, ok := <-msgs:
 				if !ok {
-					c.logger.Warn("payment saga consumer amqp channel closed")
-					return
+					c.logger.Warn("payment saga consumer amqp channel closed, attempting to reopen")
+					if ch != nil {
+						_ = ch.Close()
+					}
+					for {
+						if ctx.Err() != nil {
+							return
+						}
+						if c.conn.IsClosed() {
+							c.logger.Error("amqp connection closed, stopping payment saga consumer")
+							return
+						}
+						newCh, err := c.conn.Channel()
+						if err == nil {
+							newMsgs, err := newCh.Consume(q.Name, "payment-saga-consumer", false, false, false, false, nil)
+							if err == nil {
+								ch = newCh
+								msgs = newMsgs
+								c.logger.Info("reopened payment saga consumer amqp channel")
+								break
+							}
+							_ = newCh.Close()
+						}
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(2 * time.Second):
+						}
+					}
+					continue
 				}
 				c.handleMessage(ctx, msg)
 			}
@@ -104,6 +143,10 @@ func (c *OrderCommandConsumer) Start(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func (c *OrderCommandConsumer) Wait() {
+	c.wg.Wait()
 }
 
 func (c *OrderCommandConsumer) handleMessage(ctx context.Context, msg amqp.Delivery) {
@@ -136,9 +179,18 @@ func (c *OrderCommandConsumer) handleMessage(ctx context.Context, msg amqp.Deliv
 			slog.String("order_id", cmd.OrderID.String()),
 			slog.String("error", err.Error()),
 		)
+		if isPermanentRefundError(err) {
+			_ = msg.Nack(false, false)
+			return
+		}
 		_ = msg.Nack(false, true)
 		return
 	}
 
 	_ = msg.Ack(false)
+}
+
+func isPermanentRefundError(err error) bool {
+	return errors.Is(err, domain.ErrInvalidInput) ||
+		errors.Is(err, domain.ErrUnsupportedProvider)
 }

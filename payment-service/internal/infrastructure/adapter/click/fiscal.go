@@ -3,8 +3,6 @@ package click
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,20 +51,6 @@ func NewFiscalClient(
 
 func (c *FiscalClient) IsEnabled() bool {
 	return c.clickCfg.MerchantUserID != "" && c.fiscalCfg.DefaultIKPU != ""
-}
-
-func (c *FiscalClient) SendReceiptAsync(txID uuid.UUID, items []FiscalItem) {
-	if !c.IsEnabled() {
-		c.logger.Info("click fiscal receipt skipped: fiscalization not configured", slog.String("tx_id", txID.String()))
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		defer cancel()
-		if err := c.SendReceipt(ctx, txID, items); err != nil {
-			c.logger.Error("click fiscal receipt failed", slog.String("tx_id", txID.String()), slog.Any("error", err))
-		}
-	}()
 }
 
 func (c *FiscalClient) SendReceipt(ctx context.Context, txID uuid.UUID, orderItems []FiscalItem) error {
@@ -142,9 +126,7 @@ func (c *FiscalClient) SendReceipt(ctx context.Context, txID uuid.UUID, orderIte
 		return err
 	}
 
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
-	h := sha1.Sum([]byte(stamp + c.clickCfg.SecretKey))
-	authHeader := fmt.Sprintf("%s:%s:%s", c.clickCfg.MerchantUserID, hex.EncodeToString(h[:]), stamp)
+	authHeader := BuildAuthHeader(c.clickCfg.MerchantUserID, c.clickCfg.SecretKey)
 
 	endpoint := fmt.Sprintf("%s/payment/ofd_data/submit_items", c.clickCfg.APIURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
@@ -183,9 +165,15 @@ func (c *FiscalClient) SendReceipt(ctx context.Context, txID uuid.UUID, orderIte
 		"items":   ofdItems,
 		"answer":  answer,
 	}
-	return c.uowManager.Do(ctx, func(u uow.UnitOfWork) error {
+	if err := c.uowManager.Do(ctx, func(u uow.UnitOfWork) error {
 		return u.ProviderTransactions().UpdateFiscalData(ctx, tx.ID, fiscalData)
-	})
+	}); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("click fiscal receipt rejected: %v", answer)
+	}
+	return nil
 }
 
 func CalculateVAT(amountTiyin int64, vatPercent int) int64 {

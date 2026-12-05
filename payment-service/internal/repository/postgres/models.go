@@ -17,6 +17,7 @@ type paymentModel struct {
 	Provider       string    `db:"provider"`
 	ExternalID     string    `db:"external_id"`
 	ClientSecret   string    `db:"client_secret"`
+	RedirectURL    string    `db:"redirect_url"`
 	FailureReason  *string   `db:"failure_reason"`
 	IdempotencyKey string    `db:"idempotency_key"`
 	CreatedAt      time.Time `db:"created_at"`
@@ -24,7 +25,7 @@ type paymentModel struct {
 }
 
 func (m *paymentModel) toDomain() (*domain.Payment, error) {
-	return domain.RestorePayment(
+	p, err := domain.RestorePayment(
 		m.ID,
 		m.OrderID,
 		m.PayerUserID,
@@ -39,6 +40,11 @@ func (m *paymentModel) toDomain() (*domain.Payment, error) {
 		m.CreatedAt,
 		m.UpdatedAt,
 	)
+	if err != nil {
+		return nil, err
+	}
+	p.RedirectURL = m.RedirectURL
+	return p, nil
 }
 
 func toPaymentModel(p *domain.Payment) paymentModel {
@@ -52,6 +58,7 @@ func toPaymentModel(p *domain.Payment) paymentModel {
 		Provider:       string(p.Provider),
 		ExternalID:     p.ExternalID,
 		ClientSecret:   p.ClientSecret,
+		RedirectURL:    p.RedirectURL,
 		FailureReason:  p.FailureReason,
 		IdempotencyKey: p.IdempotencyKey,
 		CreatedAt:      p.CreatedAt,

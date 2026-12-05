@@ -78,6 +78,21 @@ func (r *ProviderTransactionRepository) HasActiveTransaction(ctx context.Context
 	return exists, nil
 }
 
+func (r *ProviderTransactionRepository) HasAnyActiveTransaction(ctx context.Context, orderID uuid.UUID, paymeMinCreateTimeMs int64) (bool, error) {
+	const q = `
+		SELECT EXISTS(
+			SELECT 1 FROM provider_transactions
+			WHERE order_id = $1
+			  AND state = 1
+			  AND (provider <> 'payme' OR create_time_ms > $2)
+		)`
+	var exists bool
+	if err := r.db.QueryRow(ctx, q, orderID, paymeMinCreateTimeMs).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check any active provider transaction: %w", mapError(err))
+	}
+	return exists, nil
+}
+
 func (r *ProviderTransactionRepository) ListPaymeByPeriod(ctx context.Context, fromMs, toMs int64) ([]*domain.ProviderTransaction, error) {
 	q := `
 		SELECT ` + providerTxCols + `

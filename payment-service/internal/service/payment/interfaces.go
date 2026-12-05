@@ -13,6 +13,7 @@ type PaymentGateway interface {
 	Provider() domain.PaymentProvider
 	CreateSession(ctx context.Context, params domain.SessionParams) (*domain.PaymentSession, error)
 	ParseAndVerifyWebhook(ctx context.Context, payload []byte, signature string) (*domain.NormalizedWebhookEvent, error)
+	Refund(ctx context.Context, externalID string, amount int64, reason string) error
 }
 
 type OrderClient interface {
@@ -20,5 +21,6 @@ type OrderClient interface {
 }
 
 type ClickFiscalClient interface {
-	SendReceiptAsync(txID uuid.UUID, items []click.FiscalItem)
+	IsEnabled() bool
+	SendReceipt(ctx context.Context, txID uuid.UUID, items []click.FiscalItem) error
 }

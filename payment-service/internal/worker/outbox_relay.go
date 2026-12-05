@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
@@ -26,6 +27,7 @@ type OutboxRelay struct {
 	logger     *slog.Logger
 	cfg        config.RelayConfig
 	workerID   string
+	wg         sync.WaitGroup
 }
 
 func NewOutboxRelay(conn *amqp.Connection, outboxRepo OutboxRepository, logger *slog.Logger, cfg config.RelayConfig) *OutboxRelay {
@@ -86,8 +88,14 @@ func (r *OutboxRelay) Start(ctx context.Context) error {
 		slog.Int("retention_days", r.cfg.RetentionDays),
 	)
 
+	r.wg.Add(2)
 	go func() {
-		defer ch.Close()
+		defer r.wg.Done()
+		defer func() {
+			if ch != nil {
+				_ = ch.Close()
+			}
+		}()
 
 		ticker := time.NewTicker(r.cfg.PollInterval)
 		defer ticker.Stop()
@@ -112,6 +120,7 @@ func (r *OutboxRelay) Start(ctx context.Context) error {
 	}()
 
 	go func() {
+		defer r.wg.Done()
 		cleanupTicker := time.NewTicker(1 * time.Hour)
 		defer cleanupTicker.Stop()
 
@@ -132,6 +141,10 @@ func (r *OutboxRelay) Start(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func (r *OutboxRelay) Wait() {
+	r.wg.Wait()
 }
 
 func (r *OutboxRelay) processBatch(ctx context.Context, ch *amqp.Channel) {

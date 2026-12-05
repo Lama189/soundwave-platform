@@ -29,12 +29,13 @@ func (r *PaymentRepository) Create(ctx context.Context, payment *domain.Payment)
 			provider,
 			external_id,
 			client_secret,
+			redirect_url,
 			failure_reason,
 			idempotency_key,
 			created_at,
 			updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 		);
 	`
 
@@ -50,6 +51,7 @@ func (r *PaymentRepository) Create(ctx context.Context, payment *domain.Payment)
 		string(payment.Provider),
 		payment.ExternalID,
 		payment.ClientSecret,
+		payment.RedirectURL,
 		payment.FailureReason,
 		payment.IdempotencyKey,
 		payment.CreatedAt,
@@ -73,6 +75,7 @@ const basePaymentSelectQuery = `
 		provider,
 		external_id,
 		client_secret,
+		redirect_url,
 		failure_reason,
 		idempotency_key,
 		created_at,
@@ -114,11 +117,22 @@ func (r *PaymentRepository) GetByExternalID(ctx context.Context, externalID stri
 }
 
 func (r *PaymentRepository) GetByExternalIDForUpdate(ctx context.Context, externalID string) (*domain.Payment, error) {
-	const query = basePaymentSelectQuery + "\nWHERE external_id = $1\nFOR UPDATE;"
+	const query = basePaymentSelectQuery + "\nWHERE external_id = $1\nORDER BY created_at DESC\nLIMIT 1\nFOR UPDATE;"
 
 	payment, err := r.scanPayment(r.db.QueryRow(ctx, query, externalID))
 	if err != nil {
 		return nil, fmt.Errorf("get payment by external id %s for update: %w", externalID, err)
+	}
+
+	return payment, nil
+}
+
+func (r *PaymentRepository) GetByProviderAndExternalIDForUpdate(ctx context.Context, provider domain.PaymentProvider, externalID string) (*domain.Payment, error) {
+	const query = basePaymentSelectQuery + "\nWHERE provider = $1 AND external_id = $2\nORDER BY created_at DESC\nLIMIT 1\nFOR UPDATE;"
+
+	payment, err := r.scanPayment(r.db.QueryRow(ctx, query, string(provider), externalID))
+	if err != nil {
+		return nil, fmt.Errorf("get payment by provider %s and external id %s for update: %w", provider, externalID, err)
 	}
 
 	return payment, nil
@@ -162,10 +176,12 @@ func (r *PaymentRepository) Update(ctx context.Context, payment *domain.Payment)
 		UPDATE payments
 		SET
 			status = $2,
-			external_id = $3,
-			client_secret = $4,
-			failure_reason = $5,
-			updated_at = $6
+			provider = $3,
+			external_id = $4,
+			client_secret = $5,
+			redirect_url = $6,
+			failure_reason = $7,
+			updated_at = $8
 		WHERE id = $1;
 	`
 
@@ -174,8 +190,10 @@ func (r *PaymentRepository) Update(ctx context.Context, payment *domain.Payment)
 		query,
 		payment.ID,
 		string(payment.Status),
+		string(payment.Provider),
 		payment.ExternalID,
 		payment.ClientSecret,
+		payment.RedirectURL,
 		payment.FailureReason,
 		payment.UpdatedAt,
 	)
@@ -202,6 +220,7 @@ func (r *PaymentRepository) scanPayment(row pgx.Row) (*domain.Payment, error) {
 		&m.Provider,
 		&m.ExternalID,
 		&m.ClientSecret,
+		&m.RedirectURL,
 		&m.FailureReason,
 		&m.IdempotencyKey,
 		&m.CreatedAt,

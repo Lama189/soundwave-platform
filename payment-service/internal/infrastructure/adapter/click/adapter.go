@@ -4,11 +4,16 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
+	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
@@ -60,6 +65,57 @@ func (a *Adapter) CreateSession(ctx context.Context, params domain.SessionParams
 
 func (a *Adapter) ParseAndVerifyWebhook(ctx context.Context, payload []byte, signature string) (*domain.NormalizedWebhookEvent, error) {
 	return nil, fmt.Errorf("%w: click uses prepare/complete endpoints", domain.ErrUnsupportedProvider)
+}
+
+func (a *Adapter) Refund(ctx context.Context, paymentID string, _ int64, _ string) error {
+	paymentID = strings.TrimSpace(paymentID)
+	if paymentID == "" {
+		return domain.ErrExternalIDRequired
+	}
+	if a.cfg.ServiceID == "" || a.cfg.MerchantUserID == "" || a.cfg.SecretKey == "" || a.cfg.APIURL == "" {
+		return fmt.Errorf("%w: click merchant api credentials are not configured for refund", domain.ErrProviderCommunication)
+	}
+
+	authHeader := BuildAuthHeader(a.cfg.MerchantUserID, a.cfg.SecretKey)
+
+	endpoint := fmt.Sprintf("%s/payment/reversal/%s/%s", strings.TrimRight(a.cfg.APIURL, "/"), url.PathEscape(a.cfg.ServiceID), url.PathEscape(paymentID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("%w: build click reversal request: %v", domain.ErrProviderCommunication, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Auth", authHeader)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: click reversal request failed: %v", domain.ErrProviderCommunication, err)
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%w: click reversal http %d: %s", domain.ErrProviderCommunication, resp.StatusCode, string(raw))
+	}
+
+	var body struct {
+		ErrorCode int    `json:"error_code"`
+		ErrorNote string `json:"error_note"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return fmt.Errorf("%w: invalid click reversal response: %v", domain.ErrProviderCommunication, err)
+	}
+	if body.ErrorCode != 0 {
+		return fmt.Errorf("%w: click reversal error %d: %s", domain.ErrProviderCommunication, body.ErrorCode, body.ErrorNote)
+	}
+	return nil
+}
+
+func BuildAuthHeader(merchantUserID, secretKey string) string {
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	h := sha1.Sum([]byte(stamp + secretKey))
+	return fmt.Sprintf("%s:%s:%s", merchantUserID, hex.EncodeToString(h[:]), stamp)
 }
 
 func FormatTiyinAsUZS(amountTiyin int64) string {

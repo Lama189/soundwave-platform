@@ -13,6 +13,7 @@ type pgxUnitOfWork struct {
 	tx                   pgx.Tx
 	payments             uow.PaymentRepository
 	providerTransactions uow.ProviderTransactionRepository
+	fiscalTasks          uow.FiscalTaskRepository
 	webhookEvents        uow.WebhookEventRepository
 	outbox               uow.OutboxRepository
 	processedCommands    uow.ProcessedCommandRepository
@@ -34,6 +35,13 @@ func (u *pgxUnitOfWork) ProviderTransactions() uow.ProviderTransactionRepository
 		u.providerTransactions = NewProviderTransactionRepository(u.tx)
 	}
 	return u.providerTransactions
+}
+
+func (u *pgxUnitOfWork) FiscalTasks() uow.FiscalTaskRepository {
+	if u.fiscalTasks == nil {
+		u.fiscalTasks = NewFiscalTaskRepository(u.tx)
+	}
+	return u.fiscalTasks
 }
 
 func (u *pgxUnitOfWork) WebhookEvents() uow.WebhookEventRepository {

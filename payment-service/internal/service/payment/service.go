@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
@@ -89,7 +90,7 @@ func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentS
 			return nil, fmt.Errorf("%w: idempotency key %s already used for different order/user", domain.ErrConflict,
 				input.IdempotencyKey)
 		}
-		return toPaymentSessionOutput(existingPayment, ""), nil
+		return toPaymentSessionOutput(existingPayment, existingPayment.RedirectURL), nil
 	}
 
 	order, err := s.orderClient.GetOrder(ctx, grpcclient.GetOrderRequest{
@@ -135,16 +136,34 @@ func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentS
 		return nil, fmt.Errorf("%w: %v", domain.ErrProviderCommunication, err)
 	}
 
+	payment.RedirectURL = session.RedirectURL
 	if session.ExternalID != "" {
 		if err := payment.MarkProcessing(session.ExternalID, session.ClientSecret); err != nil {
 			return nil, fmt.Errorf("transition payment to processing: %w", err)
 		}
 	}
 
+	var racedPayment *domain.Payment
 	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
 		return work.Payments().Create(ctx, payment)
 	})
 	if err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			_ = s.uow.Do(ctx, func(work uow.UnitOfWork) error {
+				p, getErr := work.Payments().GetByIdempotencyKey(ctx, input.IdempotencyKey)
+				if getErr == nil {
+					racedPayment = p
+				}
+				return getErr
+			})
+			if racedPayment != nil {
+				if racedPayment.OrderID != input.OrderID || racedPayment.PayerUserID != input.PayerUserID {
+					return nil, fmt.Errorf("%w: idempotency key %s already used for different order/user", domain.ErrConflict,
+						input.IdempotencyKey)
+				}
+				return toPaymentSessionOutput(racedPayment, racedPayment.RedirectURL), nil
+			}
+		}
 		s.logger.ErrorContext(ctx, "failed to save payment", slog.String("payment_id", payment.ID.String()), slog.Any("error", err))
 		return nil, fmt.Errorf("save payment: %w", err)
 	}
@@ -207,7 +226,7 @@ func (s *Service) HandleWebhook(ctx context.Context, input HandleWebhookInput) (
 			return work.WebhookEvents().Update(ctx, webhookEv)
 		}
 
-		payment, err := work.Payments().GetByExternalIDForUpdate(ctx, normalizedEvent.ExternalPaymentID)
+		payment, err := work.Payments().GetByProviderAndExternalIDForUpdate(ctx, input.Provider, normalizedEvent.ExternalPaymentID)
 		if err != nil {
 			_ = webhookEv.MarkFailed(err)
 			_ = work.WebhookEvents().Update(ctx, webhookEv)
@@ -393,17 +412,45 @@ func (s *Service) ProcessRefundCommand(ctx context.Context, input RefundCommandI
 			return nil
 		}
 
-		payment, err := work.Payments().GetByOrderID(ctx, input.OrderID)
+		payment, err := work.Payments().GetByOrderIDForUpdate(ctx, input.OrderID)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
-				return fmt.Errorf("%w: payment for order %s not found", domain.ErrNotFound, input.OrderID)
+				return s.recordSagaRefundFailure(ctx, work, input, uuid.Nil, fmt.Sprintf("payment for order %s not found", input.OrderID))
 			}
 			return fmt.Errorf("get payment by order id %s: %w", input.OrderID, err)
 		}
 
 		if payment.Status != domain.PaymentStatusRefunded {
 			if err := payment.MarkRefunded(); err != nil {
-				return fmt.Errorf("mark payment refunded: %w", err)
+				return s.recordSagaRefundFailure(ctx, work, input, payment.ID, err.Error())
+			}
+			if gateway, ok := s.gateways[payment.Provider]; ok && payment.ExternalID != "" {
+				refundTargetID := payment.ExternalID
+				if payment.Provider == domain.PaymentProviderClick && work.ProviderTransactions() != nil {
+					tx, txErr := work.ProviderTransactions().GetByProviderExternalIDForUpdate(ctx, domain.PaymentProviderClick, payment.ExternalID)
+					if txErr != nil {
+						return fmt.Errorf("load click transaction for refund: %w", txErr)
+					}
+					if tx == nil || tx.PaydocID == nil {
+						return fmt.Errorf("%w: missing click_paydoc_id for refund", domain.ErrProviderCommunication)
+					}
+					refundTargetID = strconv.FormatInt(*tx.PaydocID, 10)
+				}
+				if err := gateway.Refund(ctx, refundTargetID, payment.Amount, input.Reason); err != nil {
+					if errors.Is(err, domain.ErrUnsupportedProvider) {
+						return s.recordSagaRefundFailure(ctx, work, input, payment.ID, err.Error())
+					}
+					return fmt.Errorf("refund via gateway %s: %w", payment.Provider, err)
+				}
+			}
+			if payment.Provider == domain.PaymentProviderPayme && payment.ExternalID != "" && work.ProviderTransactions() != nil {
+				tx, txErr := work.ProviderTransactions().GetByProviderExternalIDForUpdate(ctx, domain.PaymentProviderPayme, payment.ExternalID)
+				if txErr == nil && tx != nil && tx.State == domain.PaymeStatePerformed {
+					tx.MarkPaymeCancelled(5, nowMs())
+					if updErr := work.ProviderTransactions().Update(ctx, tx); updErr != nil {
+						return updErr
+					}
+				}
 			}
 			if err := work.Payments().Update(ctx, payment); err != nil {
 				return fmt.Errorf("update payment status: %w", err)
@@ -442,4 +489,90 @@ func (s *Service) ProcessRefundCommand(ctx context.Context, input RefundCommandI
 
 		return nil
 	})
+}
+
+func (s *Service) recordSagaRefundFailure(ctx context.Context, work uow.UnitOfWork, input RefundCommandInput, paymentID uuid.UUID, reason string) error {
+	aggregateID := paymentID
+	if aggregateID == uuid.Nil {
+		aggregateID = input.OrderID
+	}
+
+	replyPayload := domain.PaymentSagaReplyPayload{
+		CommandID: input.CommandID,
+		SagaID:    input.SagaID,
+		OrderID:   input.OrderID,
+		Success:   false,
+		Error:     reason,
+	}
+
+	replyEvent, err := domain.NewEvent(
+		domain.AggregateTypePayment,
+		aggregateID,
+		domain.EventTypeSagaReplyPaymentFailed,
+		replyPayload,
+	)
+	if err != nil {
+		return fmt.Errorf("create outbox failure reply event: %w", err)
+	}
+
+	if err := work.Outbox().Record(ctx, replyEvent); err != nil {
+		return fmt.Errorf("record outbox failure reply: %w", err)
+	}
+
+	if err := work.ProcessedCommands().MarkProcessed(ctx, input.CommandID, input.SagaID, "payment.refund"); err != nil {
+		return fmt.Errorf("mark failed refund command in inbox: %w", err)
+	}
+
+	s.logger.WarnContext(ctx, "refund command failed with saga reply",
+		slog.String("order_id", input.OrderID.String()),
+		slog.String("reason", reason),
+	)
+	return nil
+}
+
+func (s *Service) resolveOrCreatePaymentForProvider(
+	ctx context.Context,
+	u uow.UnitOfWork,
+	order *grpcclient.OrderResponse,
+	provider domain.PaymentProvider,
+	externalID string,
+) (*domain.Payment, error) {
+	p, err := u.Payments().GetByOrderIDForUpdate(ctx, order.ID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+	if p != nil && p.Status == domain.PaymentStatusSucceeded {
+		return nil, domain.ErrOrderAlreadyPaid
+	}
+	if p == nil || p.Status == domain.PaymentStatusCancelled || p.Status == domain.PaymentStatusFailed || p.Status == domain.PaymentStatusRefunded {
+		p, err = domain.NewPayment(
+			order.ID,
+			order.BuyerUserID,
+			order.TotalAmount,
+			order.Currency,
+			provider,
+			fmt.Sprintf("%s:%s", provider, externalID),
+		)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.MarkProcessing(externalID, ""); err != nil {
+			return nil, err
+		}
+		if err := u.Payments().Create(ctx, p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	}
+	if p.Status == domain.PaymentStatusPending || p.Status == domain.PaymentStatusProcessing {
+		if p.Provider != provider || p.ExternalID != externalID {
+			if err := p.ReassignProvider(provider, externalID); err != nil {
+				return nil, err
+			}
+			if err := u.Payments().Update(ctx, p); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return p, nil
 }

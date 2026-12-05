@@ -112,6 +112,11 @@ func main() {
 	}
 	logger.Info("outbox relay worker started successfully")
 
+	fiscalRepo := postgres.NewFiscalTaskRepository(pgPool)
+	fiscalWorker := worker.NewFiscalWorker(fiscalRepo, orderClient, clickFiscal, logger.With("component", "fiscal_worker"))
+	fiscalWorker.Start(ctx)
+	logger.Info("fiscal worker started successfully")
+
 	orderCommandConsumer := deliveryAmqp.NewOrderCommandConsumer(amqpConn, paymentService, logger.With("component", "order_command_consumer"))
 	if err := orderCommandConsumer.Start(ctx); err != nil {
 		logger.Error("failed to start payment saga command consumer", slog.Any("error", err))
@@ -217,5 +222,8 @@ func main() {
 	}
 
 	grpcServer.GracefulStop()
+	outboxRelay.Wait()
+	orderCommandConsumer.Wait()
+	fiscalWorker.Wait()
 	logger.Info("payment-service stopped gracefully")
 }

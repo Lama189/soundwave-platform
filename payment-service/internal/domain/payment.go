@@ -56,6 +56,7 @@ type Payment struct {
 	Provider       PaymentProvider
 	ExternalID     string
 	ClientSecret   string
+	RedirectURL    string
 	FailureReason  *string
 	IdempotencyKey string
 	CreatedAt      time.Time
@@ -136,6 +137,25 @@ func (p *Payment) MarkProcessing(externalID, clientSecret string) error {
 	p.ClientSecret = strings.TrimSpace(clientSecret)
 	p.UpdatedAt = time.Now().UTC()
 
+	return nil
+}
+
+// ReassignProvider updates the provider before a payment is finalized.
+func (p *Payment) ReassignProvider(provider PaymentProvider, externalID string) error {
+	if !provider.IsValid() {
+		return fmt.Errorf("%w: unknown provider %s", ErrUnsupportedProvider, provider)
+	}
+	if p.Status != PaymentStatusPending && p.Status != PaymentStatusProcessing {
+		return ErrInvalidStatusTransition
+	}
+	externalID = strings.TrimSpace(externalID)
+	if externalID == "" {
+		return ErrExternalIDRequired
+	}
+	p.Provider = provider
+	p.ExternalID = externalID
+	p.Status = PaymentStatusProcessing
+	p.UpdatedAt = time.Now().UTC()
 	return nil
 }
 

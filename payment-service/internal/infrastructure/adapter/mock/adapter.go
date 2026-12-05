@@ -96,3 +96,13 @@ func (a *Adapter) ParseAndVerifyWebhook(ctx context.Context, payload []byte, sig
 
 	return &event, nil
 }
+
+func (a *Adapter) Refund(_ context.Context, externalID string, amount int64, _ string) error {
+	if externalID == "" {
+		return domain.ErrExternalIDRequired
+	}
+	if amount <= 0 {
+		return domain.ErrZeroAmount
+	}
+	return nil
+}

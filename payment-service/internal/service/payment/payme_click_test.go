@@ -11,6 +11,7 @@ import (
 	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
+	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/click"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/service/payment"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/uow"
 	"github.com/google/uuid"
@@ -50,6 +51,15 @@ func (r *memProviderTxRepo) GetByProviderExternalIDForUpdate(ctx context.Context
 func (r *memProviderTxRepo) HasActiveTransaction(_ context.Context, orderID uuid.UUID, provider domain.PaymentProvider, minCreateTimeMs int64) (bool, error) {
 	for _, tx := range r.txs {
 		if tx.OrderID == orderID && tx.Provider == provider && tx.State == 1 && tx.CreateTimeMs > minCreateTimeMs {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *memProviderTxRepo) HasAnyActiveTransaction(_ context.Context, orderID uuid.UUID, paymeMinCreateTimeMs int64) (bool, error) {
+	for _, tx := range r.txs {
+		if tx.OrderID == orderID && tx.State == 1 && (tx.Provider != domain.PaymentProviderPayme || tx.CreateTimeMs > paymeMinCreateTimeMs) {
 			return true, nil
 		}
 	}
@@ -127,6 +137,15 @@ func (r *memPaymentRepo) GetByExternalIDForUpdate(_ context.Context, _ string) (
 	return nil, domain.ErrNotFound
 }
 
+func (r *memPaymentRepo) GetByProviderAndExternalIDForUpdate(_ context.Context, provider domain.PaymentProvider, externalID string) (*domain.Payment, error) {
+	for _, p := range r.byID {
+		if p.Provider == provider && p.ExternalID == externalID {
+			return p, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
 func (r *memPaymentRepo) GetByIdempotencyKey(_ context.Context, _ string) (*domain.Payment, error) {
 	return nil, domain.ErrNotFound
 }
@@ -149,14 +168,25 @@ func (r *memPaymentRepo) Update(_ context.Context, p *domain.Payment) error {
 	return nil
 }
 
+type memFiscalTaskRepo struct {
+	tasks []*domain.FiscalTask
+}
+
+func (r *memFiscalTaskRepo) Enqueue(_ context.Context, task *domain.FiscalTask) error {
+	r.tasks = append(r.tasks, task)
+	return nil
+}
+
 type memUoW struct {
-	payments uow.PaymentRepository
-	provTxs  uow.ProviderTransactionRepository
-	outbox   uow.OutboxRepository
+	payments    uow.PaymentRepository
+	provTxs     uow.ProviderTransactionRepository
+	fiscalTasks uow.FiscalTaskRepository
+	outbox      uow.OutboxRepository
 }
 
 func (m *memUoW) Payments() uow.PaymentRepository                         { return m.payments }
 func (m *memUoW) ProviderTransactions() uow.ProviderTransactionRepository { return m.provTxs }
+func (m *memUoW) FiscalTasks() uow.FiscalTaskRepository                   { return m.fiscalTasks }
 func (m *memUoW) WebhookEvents() uow.WebhookEventRepository               { return nil }
 func (m *memUoW) Outbox() uow.OutboxRepository                            { return m.outbox }
 func (m *memUoW) ProcessedCommands() uow.ProcessedCommandRepository       { return nil }
@@ -326,5 +356,201 @@ func TestClickPrepareAndComplete(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].EventType != domain.EventTypePaymentSucceeded {
 		t.Errorf("expected 1 payment.succeeded outbox event, got %d", len(events))
+	}
+}
+
+type stubFiscalClient struct {
+	enabled bool
+}
+
+func (s *stubFiscalClient) IsEnabled() bool { return s.enabled }
+func (s *stubFiscalClient) SendReceipt(_ context.Context, _ uuid.UUID, _ []click.FiscalItem) error {
+	return nil
+}
+
+func TestPaymeRetryAfterCancel(t *testing.T) {
+	orderID := uuid.New()
+	buyerID := uuid.New()
+	payRepo := newMemPaymentRepo()
+	provRepo := newMemProviderTxRepo()
+	var events []*domain.Event
+	outboxRepo := &mockOutboxRepo{
+		recordFn: func(_ context.Context, ev *domain.Event) error {
+			events = append(events, ev)
+			return nil
+		},
+	}
+
+	uowMgr := &mockUoWManager{work: &memUoW{payments: payRepo, provTxs: provRepo, outbox: outboxRepo}}
+	orderClient := &mockOrderClient{
+		order: &grpcclient.OrderResponse{
+			ID:          orderID,
+			BuyerUserID: buyerID,
+			Status:      "pending_payment",
+			TotalAmount: 500000,
+			Currency:    domain.CurrencyUZS,
+		},
+	}
+	svc := payment.NewService(uowMgr, orderClient, nil, nil)
+	svc.ConfigurePaymeClick(config.PaymeConfig{Key: "k", AccountField: "order_id"}, config.ClickConfig{}, config.FiscalConfig{}, nil)
+
+	resp := svc.HandlePaymeRPC(context.Background(), payment.PaymeRPCRequest{
+		ID:     1,
+		Method: "CreateTransaction",
+		Params: map[string]any{"id": "tx_1", "amount": float64(500000), "account": map[string]any{"order_id": orderID.String()}},
+	})
+	if resp.Error != nil {
+		t.Fatalf("first CreateTransaction failed: %+v", resp.Error)
+	}
+
+	cancelResp := svc.HandlePaymeRPC(context.Background(), payment.PaymeRPCRequest{
+		ID:     2,
+		Method: "CancelTransaction",
+		Params: map[string]any{"id": "tx_1", "reason": float64(1)},
+	})
+	if cancelResp.Error != nil {
+		t.Fatalf("CancelTransaction failed: %+v", cancelResp.Error)
+	}
+
+	retryResp := svc.HandlePaymeRPC(context.Background(), payment.PaymeRPCRequest{
+		ID:     3,
+		Method: "CreateTransaction",
+		Params: map[string]any{"id": "tx_2", "amount": float64(500000), "account": map[string]any{"order_id": orderID.String()}},
+	})
+	if retryResp.Error != nil {
+		t.Fatalf("retry CreateTransaction failed: %+v", retryResp.Error)
+	}
+
+	perfResp := svc.HandlePaymeRPC(context.Background(), payment.PaymeRPCRequest{
+		ID:     4,
+		Method: "PerformTransaction",
+		Params: map[string]any{"id": "tx_2"},
+	})
+	if perfResp.Error != nil {
+		t.Fatalf("retry PerformTransaction failed: %+v", perfResp.Error)
+	}
+
+	p, _ := payRepo.GetByOrderID(context.Background(), orderID)
+	if p.Status != domain.PaymentStatusSucceeded {
+		t.Errorf("expected succeeded status after retry, got %s", p.Status)
+	}
+}
+
+func TestDoublePaymentPreventedAcrossProviders(t *testing.T) {
+	orderID := uuid.New()
+	buyerID := uuid.New()
+	payRepo := newMemPaymentRepo()
+	provRepo := newMemProviderTxRepo()
+	uowMgr := &mockUoWManager{work: &memUoW{payments: payRepo, provTxs: provRepo}}
+	orderClient := &mockOrderClient{
+		order: &grpcclient.OrderResponse{
+			ID:          orderID,
+			BuyerUserID: buyerID,
+			Status:      "pending_payment",
+			TotalAmount: 1000000,
+			Currency:    domain.CurrencyUZS,
+		},
+	}
+
+	secret := "click_secret"
+	svc := payment.NewService(uowMgr, orderClient, nil, nil)
+	svc.ConfigurePaymeClick(
+		config.PaymeConfig{Key: "k", AccountField: "order_id"},
+		config.ClickConfig{ServiceID: "77", SecretKey: secret},
+		config.FiscalConfig{},
+		nil,
+	)
+
+	resp := svc.HandlePaymeRPC(context.Background(), payment.PaymeRPCRequest{
+		ID:     1,
+		Method: "CreateTransaction",
+		Params: map[string]any{"id": "tx_payme", "amount": float64(1000000), "account": map[string]any{"order_id": orderID.String()}},
+	})
+	if resp.Error != nil {
+		t.Fatalf("Payme CreateTransaction failed: %+v", resp.Error)
+	}
+
+	signTime := "2026-12-05 12:00:00"
+	prepSum := md5.Sum([]byte("9001" + "77" + secret + orderID.String() + "10000.00" + "0" + signTime))
+	prepResp := svc.HandleClickPrepare(context.Background(), payment.ClickFormRequest{
+		ClickTransID:    "9001",
+		ServiceID:       "77",
+		ClickPaydocID:   "555",
+		MerchantTransID: orderID.String(),
+		Amount:          "10000.00",
+		Action:          "0",
+		SignTime:        signTime,
+		SignString:      hex.EncodeToString(prepSum[:]),
+	})
+	if prepResp.Error == domain.ClickSuccess {
+		t.Fatal("expected ClickPrepare to be rejected while Payme transaction is active")
+	}
+}
+
+func TestClickCompleteEnqueuesFiscalTask(t *testing.T) {
+	orderID := uuid.New()
+	buyerID := uuid.New()
+	payRepo := newMemPaymentRepo()
+	provRepo := newMemProviderTxRepo()
+	fiscalRepo := &memFiscalTaskRepo{}
+	outboxRepo := &mockOutboxRepo{}
+
+	uowMgr := &mockUoWManager{work: &memUoW{payments: payRepo, provTxs: provRepo, fiscalTasks: fiscalRepo, outbox: outboxRepo}}
+	orderClient := &mockOrderClient{
+		order: &grpcclient.OrderResponse{
+			ID:          orderID,
+			BuyerUserID: buyerID,
+			Status:      "pending_payment",
+			TotalAmount: 1000000,
+			Currency:    domain.CurrencyUZS,
+		},
+	}
+
+	secret := "click_secret"
+	svc := payment.NewService(uowMgr, orderClient, nil, nil)
+	svc.ConfigurePaymeClick(
+		config.PaymeConfig{},
+		config.ClickConfig{ServiceID: "77", SecretKey: secret},
+		config.FiscalConfig{},
+		&stubFiscalClient{enabled: true},
+	)
+
+	signTime := "2026-12-05 12:00:00"
+	prepSum := md5.Sum([]byte("9002" + "77" + secret + orderID.String() + "10000.00" + "0" + signTime))
+	prepResp := svc.HandleClickPrepare(context.Background(), payment.ClickFormRequest{
+		ClickTransID:    "9002",
+		ServiceID:       "77",
+		ClickPaydocID:   "556",
+		MerchantTransID: orderID.String(),
+		Amount:          "10000.00",
+		Action:          "0",
+		SignTime:        signTime,
+		SignString:      hex.EncodeToString(prepSum[:]),
+	})
+	if prepResp.Error != domain.ClickSuccess {
+		t.Fatalf("ClickPrepare failed: %+v", prepResp)
+	}
+
+	compSum := md5.Sum([]byte("9002" + "77" + secret + orderID.String() + prepResp.MerchantPrepareID + "10000.00" + "1" + signTime))
+	compResp := svc.HandleClickComplete(context.Background(), payment.ClickFormRequest{
+		ClickTransID:      "9002",
+		ServiceID:         "77",
+		ClickPaydocID:     "556",
+		MerchantTransID:   orderID.String(),
+		MerchantPrepareID: prepResp.MerchantPrepareID,
+		Amount:            "10000.00",
+		Action:            "1",
+		Error:             "0",
+		SignTime:          signTime,
+		SignString:        hex.EncodeToString(compSum[:]),
+	})
+	if compResp.Error != domain.ClickSuccess {
+		t.Fatalf("ClickComplete failed: %+v", compResp)
+	}
+	if len(fiscalRepo.tasks) != 1 {
+		t.Fatalf("expected 1 fiscal task enqueued, got %d", len(fiscalRepo.tasks))
+	}
+	if fiscalRepo.tasks[0].OrderID != orderID || fiscalRepo.tasks[0].Status != domain.FiscalTaskStatusPending {
+		t.Errorf("unexpected fiscal task: %+v", fiscalRepo.tasks[0])
 	}
 }

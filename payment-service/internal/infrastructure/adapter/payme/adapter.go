@@ -1,10 +1,15 @@
 package payme
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
@@ -63,4 +68,61 @@ func (a *Adapter) CreateSession(ctx context.Context, params domain.SessionParams
 
 func (a *Adapter) ParseAndVerifyWebhook(ctx context.Context, payload []byte, signature string) (*domain.NormalizedWebhookEvent, error) {
 	return nil, fmt.Errorf("%w: payme uses JSON-RPC endpoint", domain.ErrUnsupportedProvider)
+}
+
+func (a *Adapter) Refund(ctx context.Context, externalID string, _ int64, _ string) error {
+	externalID = strings.TrimSpace(externalID)
+	if externalID == "" {
+		return domain.ErrExternalIDRequired
+	}
+	if a.cfg.MerchantID == "" || a.cfg.Key == "" || a.cfg.CheckoutURL == "" {
+		return fmt.Errorf("%w: payme credentials are not configured for refund", domain.ErrProviderCommunication)
+	}
+
+	reqPayload := map[string]any{
+		"id":     time.Now().UnixNano(),
+		"method": "receipts.cancel",
+		"params": map[string]any{
+			"id": externalID,
+		},
+	}
+	bodyBytes, err := json.Marshal(reqPayload)
+	if err != nil {
+		return fmt.Errorf("%w: marshal payme receipts.cancel: %v", domain.ErrProviderCommunication, err)
+	}
+
+	endpoint := strings.TrimRight(a.cfg.CheckoutURL, "/") + "/api"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return fmt.Errorf("%w: build payme receipts.cancel request: %v", domain.ErrProviderCommunication, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Auth", a.cfg.MerchantID+":"+a.cfg.Key)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: payme receipts.cancel request failed: %v", domain.ErrProviderCommunication, err)
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%w: payme receipts.cancel http %d: %s", domain.ErrProviderCommunication, resp.StatusCode, string(raw))
+	}
+
+	var rpcResp struct {
+		Error *struct {
+			Code    int `json:"code"`
+			Message any `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpcResp); err != nil {
+		return fmt.Errorf("%w: invalid payme receipts.cancel response: %v", domain.ErrProviderCommunication, err)
+	}
+	if rpcResp.Error != nil {
+		return fmt.Errorf("%w: payme receipts.cancel error %d: %v", domain.ErrProviderCommunication, rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+	return nil
 }
