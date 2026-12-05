@@ -46,7 +46,7 @@ func TestWebhookHandler(t *testing.T) {
 	}
 
 	handler := deliveryHttp.NewWebhookHandler(svc, 64)
-	router := deliveryHttp.NewRouter(handler, nil)
+	router := deliveryHttp.NewRouter(handler, nil, nil)
 
 	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	healthRec := httptest.NewRecorder()

@@ -38,6 +38,7 @@
 - **Contract-First gRPC** — Protobuf schemas linted and generated via `buf` (`proto/` → `gen/go/`), powering internal communication behind `api-gateway`
 - **Async Media Pipeline** — presigned MinIO S3 uploads trigger `tracks.raw.uploaded` AMQP events consumed by `audio-worker` (Python 3.13 + FFmpeg/FFprobe) to produce 320kbps MP3s, 30s previews, and extracted cover art
 - **Double-Entry Ledger & Multi-Currency FX** — `billing-service` maintains immutable balanced ledger entries, splits platform fee (15%) and artist share (85%), and caches OpenER FX rates in Redis
+- **Uzbekistan Payment Gateways (Payme & Click)** — `payment-service` supports `UZS` checkout sessions and callbacks for **Payme** (JSON-RPC 2.0 Merchant API) and **Click** (Shop API `prepare`/`complete` + optional OFD fiscalization) alongside the `mock` gateway
 - **Full Observability Stack** — unified `pkg/logger` (`slog` JSON with `request_id`, `trace_id`, `span_id`), Prometheus `:9090/metrics` + `/healthz` across all 7 services, Promtail + Loki logs, OpenTelemetry + Grafana Tempo distributed tracing, and a pre-provisioned Grafana dashboard
 
 ---
@@ -52,7 +53,7 @@
 | `catalog-service` | Go | `:50052` (gRPC) | `:9090` (internal) | Artists, albums, tracks, playlists, MinIO URLs, entitlements |
 | `billing-service` | Go | `:50053` (gRPC health) | `:9090` (internal) | Wallets, double-entry ledger, payouts, FX conversion |
 | `order-service` | Go | `:50054` (gRPC) | `:9090` (internal) | Orders, Saga orchestrator, `SagaJanitor`, outbox relay |
-| `payment-service` | Go | `:50055` (gRPC), `:8085` (internal HTTP) | `:9090` (internal) | Payment sessions, PSP webhooks, idempotent refunds |
+| `payment-service` | Go | `:50055` (gRPC), `:8085` (internal HTTP) | `:9090` (internal) | Payment sessions (`mock`, `payme`, `click`), PSP callbacks/webhooks, OFD receipts, idempotent refunds |
 | `audio-worker` | Python | — (AMQP consumer) | `:9090` (internal) | FFmpeg transcoding, 30s preview, cover art extraction |
 
 ---
@@ -125,7 +126,7 @@ docker compose up -d
 
 **Endpoints:**
 - API Gateway (via Nginx): `http://localhost/api/v1/...`
-- Payment Webhooks (via Nginx): `http://localhost/webhooks/{provider}`
+- Payment Webhooks (via Nginx): `http://localhost/webhooks/{provider}` (`payme`, `click/prepare`, `click/complete`, `mock`)
 - Grafana (Overview, Loki, Tempo, Prometheus): `http://localhost:3000` (`admin` / `admin` or `GRAFANA_ADMIN_*` from `.env`)
 - Prometheus: `http://localhost:9090`
 - Tempo: `http://localhost:3200` (OTLP gRPC `:4317`, HTTP `:4318`)

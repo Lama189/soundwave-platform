@@ -18,7 +18,9 @@ import (
 	deliveryHttp "github.com/Lama189/soundwave-platform/payment-service/internal/delivery/http"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
+	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/click"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/mock"
+	"github.com/Lama189/soundwave-platform/payment-service/internal/infrastructure/adapter/payme"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/repository/postgres"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/service/payment"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/worker"
@@ -89,12 +91,18 @@ func main() {
 	orderClient := grpcclient.NewOrderClient(orderConn, cfg.Order.Timeout)
 
 	mockGateway := mock.NewAdapter(cfg.MockAdapter)
+	paymeGateway := payme.NewAdapter(cfg.Payme)
+	clickGateway := click.NewAdapter(cfg.Click)
 	gateways := map[domain.PaymentProvider]payment.PaymentGateway{
-		domain.PaymentProviderMock: mockGateway,
+		domain.PaymentProviderMock:  mockGateway,
+		domain.PaymentProviderPayme: paymeGateway,
+		domain.PaymentProviderClick: clickGateway,
 	}
 
 	uowManager := postgres.NewUnitOfWorkManager(pgPool)
+	clickFiscal := click.NewFiscalClient(cfg.Click, cfg.Fiscal, uowManager, logger.With("component", "click_fiscal"))
 	paymentService := payment.NewService(uowManager, orderClient, gateways, logger.With("component", "payment_service"))
+	paymentService.ConfigurePaymeClick(cfg.Payme, cfg.Click, cfg.Fiscal, clickFiscal)
 
 	outboxRepo := postgres.NewOutboxRepository(pgPool)
 	outboxRelay := worker.NewOutboxRelay(amqpConn, outboxRepo, logger.With("component", "outbox_relay"), cfg.Relay)
@@ -133,7 +141,8 @@ func main() {
 	}()
 
 	webhookHandler := deliveryHttp.NewWebhookHandler(paymentService, cfg.Webhook.MaxWebhookBodySize)
-	httpRouter := deliveryHttp.NewRouter(webhookHandler, logger.With("component", "http"))
+	paymeClickHandler := deliveryHttp.NewPaymeClickHandler(paymentService, cfg.Webhook.MaxWebhookBodySize)
+	httpRouter := deliveryHttp.NewRouter(webhookHandler, paymeClickHandler, logger.With("component", "http"))
 
 	httpServer := &http.Server{
 		Addr:         cfg.HTTP.Port,

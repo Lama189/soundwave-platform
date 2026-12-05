@@ -26,7 +26,10 @@ type mockUnitOfWork struct {
 	processedCommandsRepo uow.ProcessedCommandRepository
 }
 
-func (m *mockUnitOfWork) Payments() uow.PaymentRepository           { return m.paymentRepo }
+func (m *mockUnitOfWork) Payments() uow.PaymentRepository { return m.paymentRepo }
+func (m *mockUnitOfWork) ProviderTransactions() uow.ProviderTransactionRepository {
+	return nil
+}
 func (m *mockUnitOfWork) WebhookEvents() uow.WebhookEventRepository { return nil }
 func (m *mockUnitOfWork) Outbox() uow.OutboxRepository              { return m.outboxRepo }
 func (m *mockUnitOfWork) ProcessedCommands() uow.ProcessedCommandRepository {
@@ -59,6 +62,9 @@ func (m *mockPaymentRepo) GetByOrderID(ctx context.Context, orderID uuid.UUID) (
 		return m.getByOrderIDFn(ctx, orderID)
 	}
 	return nil, domain.ErrNotFound
+}
+func (m *mockPaymentRepo) GetByOrderIDForUpdate(ctx context.Context, orderID uuid.UUID) (*domain.Payment, error) {
+	return m.GetByOrderID(ctx, orderID)
 }
 func (m *mockPaymentRepo) Update(ctx context.Context, p *domain.Payment) error {
 	if m.updateFn != nil {

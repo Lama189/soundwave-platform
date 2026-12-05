@@ -10,11 +10,12 @@ import (
 )
 
 type pgxUnitOfWork struct {
-	tx                pgx.Tx
-	payments          uow.PaymentRepository
-	webhookEvents     uow.WebhookEventRepository
-	outbox            uow.OutboxRepository
-	processedCommands uow.ProcessedCommandRepository
+	tx                   pgx.Tx
+	payments             uow.PaymentRepository
+	providerTransactions uow.ProviderTransactionRepository
+	webhookEvents        uow.WebhookEventRepository
+	outbox               uow.OutboxRepository
+	processedCommands    uow.ProcessedCommandRepository
 }
 
 func newPgxUnitOfWork(tx pgx.Tx) *pgxUnitOfWork {
@@ -26,6 +27,13 @@ func (u *pgxUnitOfWork) Payments() uow.PaymentRepository {
 		u.payments = NewPaymentRepository(u.tx)
 	}
 	return u.payments
+}
+
+func (u *pgxUnitOfWork) ProviderTransactions() uow.ProviderTransactionRepository {
+	if u.providerTransactions == nil {
+		u.providerTransactions = NewProviderTransactionRepository(u.tx)
+	}
+	return u.providerTransactions
 }
 
 func (u *pgxUnitOfWork) WebhookEvents() uow.WebhookEventRepository {

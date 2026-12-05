@@ -33,11 +33,13 @@ type PaymentProvider string
 const (
 	PaymentProviderStripe PaymentProvider = "stripe"
 	PaymentProviderMock   PaymentProvider = "mock"
+	PaymentProviderPayme  PaymentProvider = "payme"
+	PaymentProviderClick  PaymentProvider = "click"
 )
 
 func (p PaymentProvider) IsValid() bool {
 	switch p {
-	case PaymentProviderMock, PaymentProviderStripe:
+	case PaymentProviderMock, PaymentProviderStripe, PaymentProviderPayme, PaymentProviderClick:
 		return true
 	default:
 		return false

@@ -49,7 +49,7 @@ type PaymentSession struct {
 }
 
 func (s PaymentSession) Validate() error {
-	if strings.TrimSpace(s.ExternalID) == "" {
+	if strings.TrimSpace(s.ExternalID) == "" && strings.TrimSpace(s.RedirectURL) == "" {
 		return ErrExternalIDRequired
 	}
 	if s.RedirectURL != "" {

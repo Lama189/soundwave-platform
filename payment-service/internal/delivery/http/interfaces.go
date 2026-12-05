@@ -13,3 +13,10 @@ type PaymentService interface {
 	GetPaymentByID(ctx context.Context, paymentID uuid.UUID) (*payment.PaymentOutput, error)
 	GetPaymentByOrderID(ctx context.Context, orderID uuid.UUID) (*payment.PaymentOutput, error)
 }
+
+type PaymeClickService interface {
+	VerifyPaymeAuth(ctx context.Context, authHeader string) bool
+	HandlePaymeRPC(ctx context.Context, req payment.PaymeRPCRequest) payment.PaymeRPCResponse
+	HandleClickPrepare(ctx context.Context, req payment.ClickFormRequest) payment.ClickResponse
+	HandleClickComplete(ctx context.Context, req payment.ClickFormRequest) payment.ClickResponse
+}

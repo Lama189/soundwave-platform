@@ -146,6 +146,17 @@ func (r *PaymentRepository) GetByOrderID(ctx context.Context, orderID uuid.UUID)
 	return payment, nil
 }
 
+func (r *PaymentRepository) GetByOrderIDForUpdate(ctx context.Context, orderID uuid.UUID) (*domain.Payment, error) {
+	const query = basePaymentSelectQuery + "\nWHERE order_id = $1\nORDER BY created_at DESC\nLIMIT 1\nFOR UPDATE;"
+
+	payment, err := r.scanPayment(r.db.QueryRow(ctx, query, orderID))
+	if err != nil {
+		return nil, fmt.Errorf("get payment by order id %s for update: %w", orderID, err)
+	}
+
+	return payment, nil
+}
+
 func (r *PaymentRepository) Update(ctx context.Context, payment *domain.Payment) error {
 	const query = `
 		UPDATE payments

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Lama189/soundwave-platform/payment-service/internal/config"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/domain"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/grpcclient"
 	"github.com/Lama189/soundwave-platform/payment-service/internal/metrics"
@@ -18,6 +19,10 @@ type Service struct {
 	uow         uow.Manager
 	orderClient OrderClient
 	gateways    map[domain.PaymentProvider]PaymentGateway
+	paymeCfg    config.PaymeConfig
+	clickCfg    config.ClickConfig
+	fiscalCfg   config.FiscalConfig
+	clickFiscal ClickFiscalClient
 	logger      *slog.Logger
 }
 
@@ -31,6 +36,18 @@ func NewService(uow uow.Manager, orderClient OrderClient, gateways map[domain.Pa
 		gateways:    gateways,
 		logger:      logger,
 	}
+}
+
+func (s *Service) ConfigurePaymeClick(
+	paymeCfg config.PaymeConfig,
+	clickCfg config.ClickConfig,
+	fiscalCfg config.FiscalConfig,
+	clickFiscal ClickFiscalClient,
+) {
+	s.paymeCfg = paymeCfg
+	s.clickCfg = clickCfg
+	s.fiscalCfg = fiscalCfg
+	s.clickFiscal = clickFiscal
 }
 
 func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentSessionInput) (_ *PaymentSessionOutput, err error) {
@@ -118,8 +135,10 @@ func (s *Service) CreatePaymentSession(ctx context.Context, input CreatePaymentS
 		return nil, fmt.Errorf("%w: %v", domain.ErrProviderCommunication, err)
 	}
 
-	if err := payment.MarkProcessing(session.ExternalID, session.ClientSecret); err != nil {
-		return nil, fmt.Errorf("transition payment to processing: %w", err)
+	if session.ExternalID != "" {
+		if err := payment.MarkProcessing(session.ExternalID, session.ClientSecret); err != nil {
+			return nil, fmt.Errorf("transition payment to processing: %w", err)
+		}
 	}
 
 	err = s.uow.Do(ctx, func(work uow.UnitOfWork) error {

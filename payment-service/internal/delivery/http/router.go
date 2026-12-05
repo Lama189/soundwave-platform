@@ -12,7 +12,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 )
 
-func NewRouter(webhookHandler *WebhookHandler, logger *slog.Logger) *chi.Mux {
+func NewRouter(webhookHandler *WebhookHandler, paymeClickHandler *PaymeClickHandler, logger *slog.Logger) *chi.Mux {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -29,6 +29,12 @@ func NewRouter(webhookHandler *WebhookHandler, logger *slog.Logger) *chi.Mux {
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		SendJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+
+	if paymeClickHandler != nil {
+		r.Post("/webhooks/payme", paymeClickHandler.PaymeRPC)
+		r.Post("/webhooks/click/prepare", paymeClickHandler.ClickPrepare)
+		r.Post("/webhooks/click/complete", paymeClickHandler.ClickComplete)
+	}
 
 	r.Post("/webhooks/{provider}", webhookHandler.HandleWebhook)
 
